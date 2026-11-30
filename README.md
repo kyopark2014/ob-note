@@ -20,6 +20,9 @@ Obsidian형 **Local-first Plain Text** vault 웹 앱입니다.
 노트는 **DynamoDB가 기준(source of truth)** 이고, S3는 그 원본 사본, 로컬 working copy는 읽기용 캐시입니다.
 자세한 설계는 [docs/DYNAMODB_NOTES.md](docs/DYNAMODB_NOTES.md).
 
+<img width="604" height="774" alt="skills_over_mcp" src="https://github.com/user-attachments/assets/1b40f140-fabf-4967-b4a1-10f8dbf0dcfa" />
+
+
 ```text
 CloudFront-for-ob-note
   └─ ALB (alb-for-ob-note)
