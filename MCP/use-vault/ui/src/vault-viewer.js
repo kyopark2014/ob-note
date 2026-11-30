@@ -118,7 +118,8 @@ function noteCard(n) {
 }
 
 function carousel(label, list) {
-  if (!list.length) return `<div class="k-empty k-muted">표시할 노트가 없습니다.</div>`;
+  // Empty list/search/backlinks: hide the card — "표시할 노트가 없습니다" helps nobody.
+  if (!list.length) return "";
   const more = list.length > MAX_INLINE;
   return `<div class="vv-head"><div><span class="k-strong">Vault</span> <span class="k-caption k-faint">· ${kit.esc(label)} · ${list.length}개</span></div>
       ${more || canFullscreen() ? `<button class="k-btn" data-act="expand">${more ? `전체 ${list.length}개 보기` : "전체 화면"}</button>` : ""}</div>
@@ -207,6 +208,15 @@ function decodeHtmlEntities(s) {
     .replace(/&nbsp;/g, " ");
 }
 
+/** Compare toolbar title vs rendered H1: strip md backticks / code markers and collapse space. */
+function normalizeTitleForCompare(s) {
+  return String(s || "")
+    .replace(/`+/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
 function bindNote(n, { keepMode = false } = {}) {
   S.note = n || null;
   S.draft = String((n && n.content) || "");
@@ -228,12 +238,12 @@ function noteBodyHtml(n) {
   }
   const title = String(n.title || stem(n.path)).trim();
   let html = typeof n.content_html === "string" ? n.content_html.trim() : "";
-  if (!html) {
-    return `<div class="k-empty k-muted">미리보기를 준비하지 못했습니다. Preview를 다시 눌러 주세요.</div>`;
-  }
+  // No HTML yet is normal while vault_render is pending — don't show a false failure.
+  if (!html) return "";
   html = html.replace(/^\s*<h1\b[^>]*>[\s\S]*?<\/h1>/i, (m) => {
     const plain = decodeHtmlEntities(m.replace(/<[^>]+>/g, "")).trim();
-    return plain === title ? "" : m;
+    // `` `/openai` `` (title) vs `/openai` (HTML text from <code>) must still match.
+    return normalizeTitleForCompare(plain) === normalizeTitleForCompare(title) ? "" : m;
   });
   return `<article class="markdown-body">${html}</article>`;
 }
@@ -243,6 +253,7 @@ async function refreshPreviewHtml() {
   if (!S.note) return;
   const content = S.draft != null ? S.draft : String(S.note.content || "");
   S.previewLoading = true;
+  render();
   try {
     const data = await call("vault_render", {
       content,
@@ -255,6 +266,7 @@ async function refreshPreviewHtml() {
     S.saveError = e.message || "미리보기 렌더에 실패했습니다.";
   } finally {
     S.previewLoading = false;
+    render();
   }
 }
 
@@ -473,7 +485,6 @@ async function selectNote(path) {
     // Older API / cache without content_html → render on the server.
     if (S.note && !(typeof S.note.content_html === "string" && S.note.content_html.trim())) {
       S.noteLoading = false;
-      render();
       await refreshPreviewHtml();
     }
   } catch (e) {
@@ -678,10 +689,10 @@ root.addEventListener("click", async (ev) => {
     S.viewMode = "preview";
     // Always use server HTML (ob-note share pipeline), especially after edits.
     if (S.dirty || !(S.note && S.note.content_html)) {
-      render();
       await refreshPreviewHtml();
+    } else {
+      render();
     }
-    render();
   }
   else if (act === "mode-edit") {
     S.viewMode = "edit";
