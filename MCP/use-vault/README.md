@@ -15,16 +15,15 @@ SEP-2640 `io.modelcontextprotocol/skills` 확장을 선언합니다.
 
 ### Server capabilities
 
-`capabilities` 딕셔너리를 직접 쓰지 않습니다. `MCPServer(extensions=[apps, skills])`에 Extension을 넘기면 SDK가 `initialize` 응답에 자동으로 넣습니다.
+`capabilities` 딕셔너리를 직접 쓰지 않습니다. `MCPServer(extensions=[apps, skills])`에 Extension을 넘기면 SDK가 `get_capabilities()`에 넣고, **현대 프로토콜(`2026-07-28`)에서는 `server/discover` 응답**으로 advertise합니다. handshake `initialize`(`2025-11-25`) surface에는 `extensions` 필드가 없습니다.
 
 | Extension | `identifier` | `settings()` | advertise 위치 |
 |-----------|--------------|--------------|-----------|
-| `Skills` (`vault_skills.py`) | `io.modelcontextprotocol/skills` | `{"directoryRead": False}` | `capabilities.extensions[…]` |
+| `Skills` (`vault_skills.py`) | `io.modelcontextprotocol/skills` | `{"directoryRead": False}` | `DiscoverResult.capabilities.extensions[…]` |
 | `Apps` (`vault_apps.py`) | `io.modelcontextprotocol/ui` | `{}` | 동일 |
 
 SDK `_apply_extension`이 각 Extension의 tools / resources / methods를 등록하고  
 `ServerCapabilities.extensions[identifier] = settings()` 로 advertise합니다.
-`initialize` 시 `get_capabilities()`가 핸들러 유무 + extension map을 합칩니다.
 
 ```json
 {
@@ -76,8 +75,8 @@ SDK `_apply_extension`이 각 Extension의 tools / resources / methods를 등록
 
 ```text
 Host                          use-vault MCP
-  │  initialize (capabilities: skills + resources)
-  │◄─────────────────────────────┤
+  │  server/discover @ 2026-07-28
+  │◄─────────────────────────────┤  capabilities.extensions (skills + ui)
   │  skills/list                 │
   │─────────────────────────────►│  _handle_list → 메타만 (본문 없음)
   │  resources/read(skill://…)   │  (필요 시에만)
@@ -103,17 +102,18 @@ Host                          use-vault MCP
 }
 ```
 
-### 클라이언트가 어떻게 쓰는지 (agentic-work)
+### 클라이언트가 어떻게 쓰는지
 
-호스트 쪽은 `agentic-work/runtime_agent/langgraph/mcp_skills.py` + `skill.py`입니다.
+호스트 예: `agentic-work` / `langgraph-work` / `langgraph-workshop` / `power-runtime` / `agent-skills`의 `mcp_skills.py` + `skill.py`.
 
-1. **발견** — use-vault 연결 후 capability에 skills가 있으면 `skills/list`만 호출. 본문 pre-fetch 금지. description만 `<available_skills>`에 노출.
-2. **활성화** — 모델이 `get_skill_instructions`를 호출하면 `resources/read(uri)`로 본문을 읽고, 보관해 둔 manifest의 **size · SHA-256 digest · frontmatter**와 대조. 불일치 시 본문 미사용.
-3. **실행** — skill 지침에 따라 `vault_*` MCP tools를 `tools/call`로 호출 (노트 I/O는 skill이 아니라 도구).
+1. **협상** — `server/discover`로 `capabilities.extensions[io.modelcontextprotocol/skills]` 확인 (실패 시 handshake `initialize` 폴백).
+2. **발견** — advertise된 서버에만 `skills/list` 호출. 본문 pre-fetch 금지. description만 `<available_skills>`에 노출.
+3. **활성화** — 모델이 `get_skill_instructions(plugin_name="base", skill_name="my-vaults")`를 호출하면 `resources/read(uri)`로 본문을 읽고, 보관해 둔 manifest의 **size · SHA-256 digest · frontmatter**와 대조. 불일치 시 본문 미사용.
+4. **실행** — skill 지침에 따라 `vault_*` MCP tools를 `tools/call`로 호출 (노트 I/O는 skill이 아니라 도구).
 
 ```text
 chat.create_agent
-  → discover_mcp_skills → skills/list          # 메타 등록
+  → server/discover → skills/list              # 메타 등록
 모델
   → get_skill_instructions → resources/read    # lazy + 검증
   → vault_read / vault_write / …               # 실제 작업
