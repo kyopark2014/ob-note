@@ -33,6 +33,7 @@ MODEL_NAMES: list[str] = [
     "OpenAI OSS 120B",
     "OpenAI OSS 20B",
     "Kimi K3",
+    "Amazon Ergo",
     "Nova 2 Lite",
     "Nova Premier",
     "Nova Pro",
@@ -148,6 +149,10 @@ _MODEL_PROFILES: dict[str, dict[str, Any]] = {
         "model_type": "kimi",
         "model_id": "us.moonshotai.kimi-k3",
         "apiFormat": "chat_completions",
+    },
+    "Amazon Ergo": {
+        "model_type": "ergo",
+        "model_id": "us.amazon.ergo-1.0",
     },
     "Nova 2 Lite": {
         "model_type": "nova",

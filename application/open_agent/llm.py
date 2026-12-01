@@ -52,13 +52,15 @@ def _max_tokens(model_type: str, model_id: str) -> int:
         if "claude-sonnet-4" in mid or "claude-4-sonnet" in mid or "claude-haiku-4" in mid:
             return 64000
         return 8192
+    if model_type == "ergo" or "ergo" in mid:
+        return 128000
     if model_type == "kimi":
         return 16384
     return 5120
 
 
 def _rejects_temperature(model_id: str) -> bool:
-    """Claude 5 / Fable reject sampling params on Bedrock.
+    """Claude 5 / Fable / Ergo reject sampling params on Bedrock.
 
     InvokeModel returns ValidationException: "`temperature` is deprecated for this model."
     """
@@ -69,6 +71,7 @@ def _rejects_temperature(model_id: str) -> bool:
         or "claude-5-sonnet" in mid
         or "claude-opus-5" in mid
         or "claude-5-opus" in mid
+        or "ergo" in mid
     )
 
 
@@ -89,6 +92,19 @@ def get_chat_model(model_name: Optional[str] = None) -> Any:
     sampling: dict[str, Any] = (
         {} if _rejects_temperature(model_id) else {"temperature": 0.2}
     )
+
+    # Amazon Ergo: Converse + outputConfig.effort (thinking cannot be disabled).
+    if model_type == "ergo":
+        chat = ChatBedrockConverse(
+            model_id=model_id,
+            client=client,
+            max_tokens=max_tokens,
+            region_name=region,
+            provider="amazon",
+            output_config={"effort": "high"},
+        )
+        chat.streaming = True
+        return chat
 
     # OpenAI / Kimi Mantle paths: Converse with api-format when available.
     api_format = profile.get("mantle_api") or profile.get("apiFormat")

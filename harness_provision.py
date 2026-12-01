@@ -203,6 +203,8 @@ def get_max_output_tokens(model_id: str = "") -> int:
     mid = (model_id or "").lower()
     if "fable" in mid:
         return 128000
+    if "ergo" in mid:
+        return 128000
     if "claude-sonnet-5" in mid or "claude-5-sonnet" in mid:
         return 128000
     if "claude-opus-5" in mid or "claude-5-opus" in mid:
