@@ -342,7 +342,7 @@ python MCP/search-note/uninstaller.py --yes
 
 1. `ob-note/vault-agent-token` secret ensure  
 2. IAM role `role-{target}-mcp-for-ob-note-{region}` (ECR pull, Secrets, logs)  
-3. `MCP/<target>` 이미지 빌드 → ECR `{use_vault|search_note}_of_ob_note`  
+3. `MCP/<target>` 이미지 빌드 → ECR `use_vault` / `search_note`  
 4. AgentCore Runtime 생성/갱신 (`serverProtocol=MCP`, `networkMode=PUBLIC`)  
 5. 계정 root에 `InvokeAgentRuntime` resource policy (Gateway 없이 동일 계정 호출 허용)  
 6. `config.json`에 `{use_vault|search_note}_mcp_runtime_arn` / `_url` 등 저장  
@@ -358,14 +358,14 @@ Runtime 엔드포인트는 **IAM SigV4**입니다. `remote_mcp`처럼 서명 없
   "mcpServers": {
     "use-vault": {
       "type": "streamable_http",
-      "url": "https://bedrock-agentcore.us-west-2.amazonaws.com/runtimes/arn%3Aaws%3Abedrock-agentcore%3Aus-west-2%3AACCOUNT%3Aruntime%2Fuse_vault_of_ob_note-XXXX/invocations?qualifier=DEFAULT",
+      "url": "https://bedrock-agentcore.us-west-2.amazonaws.com/runtimes/arn%3Aaws%3Abedrock-agentcore%3Aus-west-2%3AACCOUNT%3Aruntime%2Fuse_vault-XXXX/invocations?qualifier=DEFAULT",
       "auth_type": "aws_sigv4",
       "auth_region": "us-west-2",
       "auth_service": "bedrock-agentcore"
     },
     "search-note": {
       "type": "streamable_http",
-      "url": "https://bedrock-agentcore.us-west-2.amazonaws.com/runtimes/arn%3Aaws%3Abedrock-agentcore%3Aus-west-2%3AACCOUNT%3Aruntime%2Fsearch_note_of_ob_note-XXXX/invocations?qualifier=DEFAULT",
+      "url": "https://bedrock-agentcore.us-west-2.amazonaws.com/runtimes/arn%3Aaws%3Abedrock-agentcore%3Aus-west-2%3AACCOUNT%3Aruntime%2Fsearch_note-XXXX/invocations?qualifier=DEFAULT",
       "auth_type": "aws_sigv4",
       "auth_region": "us-west-2",
       "auth_service": "bedrock-agentcore"

@@ -6,7 +6,7 @@ Sequentially deletes: AgentCore runtime → ECR repository → IAM role.
 Does NOT delete shared vault-agent-token (used by use-vault / skills).
 
 Format follows agent-runtime iam_auth uninstaller; resource names match
-ob-note/create_mcp.py (search_note_of_{project}).
+ob-note/create_mcp.py (fixed ``search_note``).
 
 Usage:
   cd MCP/search-note && python uninstaller.py
@@ -108,8 +108,8 @@ def load_config() -> Optional[dict[str, Any]]:
 
 
 def runtime_repository_name(config: dict[str, Any]) -> str:
-    project = (config.get("projectName") or "ob-note").strip() or "ob-note"
-    return f"{RUNTIME_PREFIX}_of_{project}".replace("-", "_")
+    """ECR / Agent Runtime name: fixed ``search_note`` (no project suffix)."""
+    return RUNTIME_PREFIX.replace("-", "_")
 
 
 def role_name_for(config: dict[str, Any]) -> str:

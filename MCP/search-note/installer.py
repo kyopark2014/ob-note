@@ -169,9 +169,8 @@ def mcp_runtime_url(agent_runtime_arn: str, region: str) -> str:
 
 
 def runtime_repository_name(config: dict[str, Any]) -> str:
-    """ECR / Agent Runtime name: search_note_of_{project} (create_mcp naming)."""
-    project = (config.get("projectName") or "ob-note").strip() or "ob-note"
-    return f"{RUNTIME_PREFIX}_of_{project}".replace("-", "_")
+    """ECR / Agent Runtime name: fixed ``search_note`` (no project suffix)."""
+    return RUNTIME_PREFIX.replace("-", "_")
 
 
 def role_name_for(config: dict[str, Any]) -> str:

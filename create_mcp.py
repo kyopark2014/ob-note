@@ -47,7 +47,7 @@ class McpTarget:
 
     key: str  # CLI / logical name: use-vault | search-note
     dir_name: str  # MCP/<dir_name>
-    runtime_prefix: str  # ECR / runtime name prefix before _of_{project}
+    runtime_prefix: str  # ECR / Agent Runtime base name (see runtime_name)
     role_slug: str  # IAM role fragment, e.g. use-vault-mcp
     description: str
     config_prefix: str  # config.json key prefix, e.g. use_vault_mcp
@@ -112,7 +112,13 @@ def _sharing_url(cfg: dict[str, Any]) -> str:
 
 
 def runtime_name(target: McpTarget, project: str) -> str:
-    """ECR / Agent Runtime name: {prefix}_of_{project} (hyphens → underscores)."""
+    """ECR / Agent Runtime name (hyphens → underscores).
+
+    use-vault / search-note use fixed names (``use_vault``, ``search_note``);
+    other targets keep ``{prefix}_of_{project}``.
+    """
+    if target.key in ("use-vault", "search-note"):
+        return target.runtime_prefix.replace("-", "_")
     return f"{target.runtime_prefix}_of_{project}".replace("-", "_")
 
 

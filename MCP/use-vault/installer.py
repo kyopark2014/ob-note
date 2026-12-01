@@ -4,7 +4,7 @@ Unified installation script for use-vault MCP (AgentCore Runtime, IAM auth).
 
 Sequentially: vault-agent-token → IAM role → Docker/ECR → AgentCore runtime
 (+ resource policy). Format follows agent-runtime korea-weather installer;
-deploy semantics match ob-note/create_mcp.py (use-vault target).
+deploy semantics match ob-note/create_mcp.py (runtime name: use_vault).
 
 Usage:
   cd MCP/use-vault && python installer.py
@@ -169,9 +169,8 @@ def mcp_runtime_url(agent_runtime_arn: str, region: str) -> str:
 
 
 def runtime_repository_name(config: dict[str, Any]) -> str:
-    """ECR / Agent Runtime name: use_vault_of_{project} (create_mcp naming)."""
-    project = (config.get("projectName") or "ob-note").strip() or "ob-note"
-    return f"{RUNTIME_PREFIX}_of_{project}".replace("-", "_")
+    """ECR / Agent Runtime name: fixed ``use_vault`` (no project suffix)."""
+    return RUNTIME_PREFIX.replace("-", "_")
 
 
 def role_name_for(config: dict[str, Any]) -> str:
