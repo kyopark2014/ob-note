@@ -401,12 +401,20 @@ function fullscreen() {
 }
 
 function render() {
-  if (S.result === undefined) { root.innerHTML = `<div aria-busy="true"><div class="k-skel" style="height:176px"></div></div>`; return; }
+  if (S.result === undefined) {
+    root.classList.remove("is-empty");
+    root.innerHTML = `<div aria-busy="true"><div class="k-skel" style="height:176px"></div></div>`;
+    return;
+  }
   const active = document.activeElement;
   const keepFilter = active && active.dataset && active.dataset.act === "filter";
   const keepEdit = active && active.dataset && active.dataset.act === "edit";
   const editSel = keepEdit ? { start: active.selectionStart, end: active.selectionEnd } : null;
-  root.innerHTML = isFs() ? fullscreen() : inline();
+  const html = isFs() ? fullscreen() : inline();
+  root.innerHTML = html;
+  // Empty carousel ("") still had .k-root padding → host kept a blank iframe. Drop padding
+  // so ui/notifications/size-changed can report ~0 and agentic-work collapses the slot.
+  root.classList.toggle("is-empty", !isFs() && !String(html || "").trim());
   if (keepFilter) {
     const el = root.querySelector("[data-act=filter]");
     if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
