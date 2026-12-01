@@ -8,7 +8,7 @@ vault HTTP API를 `VaultAgent` 인증으로 호출합니다.
 SEP-2640 `io.modelcontextprotocol/skills` 확장을 선언합니다.  
 서버가 vault 워크플로 지침(`SKILL.md`)을 게시하고, 호스트가 필요할 때만 본문을 읽습니다.
 
-- 본문(단일 소스): [`skills/use-vault/SKILL.md`](skills/use-vault/SKILL.md)
+- 본문(단일 소스): [`skills/my-vaults/SKILL.md`](skills/my-vaults/SKILL.md)
 - 서버 구현: [`vault_skills.py`](vault_skills.py) — `Skills(Extension)` + `MethodBinding` / `TextResource`
 - 등록: `mcp_server_use_vault.py` → `extensions=[apps, skills]`
 - 설계 문서: `agentic-work/skills-over-mcp.md`
@@ -58,7 +58,7 @@ SDK `_apply_extension`이 각 Extension의 tools / resources / methods를 등록
 
 **use-vault에서 `false`인 이유**
 
-- 게시 대상이 `skills/use-vault/` **정적 패키지**(현재 SKILL.md 하나)뿐
+- 게시 대상이 `skills/my-vaults/` **정적 패키지**(현재 SKILL.md 하나)뿐
 - 기동 시 `load_skill_catalog`로 메모리·digest/size 고정 → list entry가 complete
 - 변경 시 재배포·재시작으로만 매니페스트 갱신 → `resources/directory/read` 불필요
 
@@ -70,7 +70,7 @@ SDK `_apply_extension`이 각 Extension의 tools / resources / methods를 등록
 |--------|--------|------|
 | `skills/list` | `_handle_list` | 카탈로그. entry마다 `uri` · `frontmatter` · `resources`(URI + SHA-256 digest + size). envelope: `resultType` · `ttlMs` · `cacheScope` |
 | `skills/get` | `_handle_get` | URI 단건 조회. 없으면 `-32602` (`INVALID_PARAMS`) |
-| `resources/read` | `TextResource` (`skill://use-vault/…`) | `SKILL.md`(및 부속 파일) 바이트. list에 넣은 digest/size와 동일 바이트여야 함 |
+| `resources/read` | `TextResource` (`skill://my-vaults/…`) | `SKILL.md`(및 부속 파일) 바이트. list에 넣은 digest/size와 동일 바이트여야 함 |
 
 시작 시 `skills/<name>/`를 읽어 메모리 카탈로그·매니페스트를 만듭니다 (`directoryRead: false` — 디렉터리 실시간 조회 없음).
 
@@ -93,10 +93,10 @@ Host                          use-vault MCP
   "cacheScope": "public",
   "skills": [
     {
-      "uri": "skill://use-vault/SKILL.md",
-      "frontmatter": { "name": "use-vault", "description": "…" },
+      "uri": "skill://my-vaults/SKILL.md",
+      "frontmatter": { "name": "my-vaults", "description": "…" },
       "resources": [
-        { "uri": "skill://use-vault/SKILL.md", "digest": "sha256:…", "size": 8705 }
+        { "uri": "skill://my-vaults/SKILL.md", "digest": "sha256:…", "size": 8705 }
       ]
     }
   ]

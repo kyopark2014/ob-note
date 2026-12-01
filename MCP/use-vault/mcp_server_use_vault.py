@@ -1,6 +1,6 @@
 """Streamable-HTTP MCP server for ob-note vault (use-vault).
 
-Exposes vault HTTP API tools and Skills over MCP (``skills/use-vault/SKILL.md``).
+Exposes vault HTTP API tools and Skills over MCP (``skills/my-vaults/SKILL.md``).
 Always pass actor_id (account login id / email) so requests are scoped to
 that user's vault.
 """
@@ -60,7 +60,7 @@ try:
     mcp = MCPServer(
         name="use-vault",
         instructions=INSTRUCTIONS,
-        # Apps: interactive vault viewer. Skills: SEP-2640 skill://use-vault/...
+        # Apps: interactive vault viewer. Skills: SEP-2640 skill://my-vaults/...
         extensions=[apps, skills],
     )
     logger.info("MCP server initialized successfully (apps + skills extensions)")

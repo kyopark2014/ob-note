@@ -1,9 +1,9 @@
 ---
-name: use-vault
+name: my-vaults
 description: ob-note(Obsidian형 vault)에 저장된 마크다운 노트를 조회·검색·생성·수정합니다. 사용자가 "vault", "내 노트", "ob-note", "위키링크", "백링크", "노트 찾아줘", "메모 저장", "vault에 적어줘", "지식베이스" 등을 요청할 때 사용합니다.
 ---
 
-# use-vault (ob-note)
+# my-vaults (ob-note / use-vault MCP)
 
 standalone **ob-note** vault의 마크다운 노트 규칙과 워크플로입니다.  
 노트는 `.md`가 Source of Truth입니다. ad-hoc `curl`로 API를 새로 짜지 마세요.

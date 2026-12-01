@@ -1,8 +1,8 @@
 """Provision AgentCore Harness for ob-note Open Agent.
 
 Default tools: websearch (Exa) + code interpreter (harness-work style).
-Default skill: ``use-vault`` (S3). Scripts run via code interpreter; VAULT_WRITE
-markers remain as a fast path for selected-note edits.
+Default skill: ``my-vaults`` (S3, from MCP/use-vault/skills). Scripts run via
+code interpreter; VAULT_WRITE markers remain as a fast path for selected-note edits.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parent
 # Single source: MCP Skills over MCP bundle (also uploaded for Open Agent harness).
 SKILLS_DIR = ROOT / "MCP" / "use-vault" / "skills"
 SKILLS_S3_PREFIX = "skills"
-USE_VAULT_SKILL = "use-vault"
+USE_VAULT_SKILL = "my-vaults"
 
 DEFAULT_MODEL_ID = "global.anthropic.claude-sonnet-4-6"
 HARNESS_TIMEOUT_SECONDS = 600
@@ -58,7 +58,7 @@ _SYSTEM_PROMPT_TEMPLATE = """당신은 ob-note vault의 마크다운 노트를 �
 ## 역할
 - 선택/첨부 노트는 **본문 전체가 프롬프트에 없습니다.** path · s3 · **url(presigned)** 만 전달됩니다.
 - 내용이 필요하면 code interpreter에서 `urllib.request.urlopen(url)`로 url을 읽어 사용하세요.
-- vault 규칙이 필요하면 **use-vault** skill을 로드하세요.
+- vault 규칙이 필요하면 **my-vaults** skill을 로드하세요.
 - 최신 정보·사실 확인이 필요하면 **websearch(exa)** MCP 도구로 검색하세요.
 - **skill 스크립트 절대 경로(`/home/.agents/...`)는 CI에 없을 수 있으니 실행하지 마세요.**
 
@@ -77,7 +77,7 @@ _SYSTEM_PROMPT_TEMPLATE = """당신은 ob-note vault의 마크다운 노트를 �
 - 읽기만 할 때는 마커를 넣지 마세요.
 
 ## 규칙
-- skill: use-vault · 도구: websearch(exa) + code interpreter
+- skill: my-vaults · 도구: websearch(exa) + code interpreter
 - 첨부는 url로 읽고, 저장은 VAULT_WRITE 마커를 사용하세요
 - 모르는 내용은 추측하지 마세요.
 """
@@ -99,7 +99,7 @@ def write_use_vault_skill_config(
     region: str = "us-west-2",
     project: str = "ob-note",
 ) -> Path:
-    """Write MCP/use-vault/skills/use-vault/config.json (optional sidecar)."""
+    """Write MCP/use-vault/skills/my-vaults/config.json (optional sidecar)."""
     skill_dir = SKILLS_DIR / USE_VAULT_SKILL
     skill_dir.mkdir(parents=True, exist_ok=True)
     url = (sharing_url or "").rstrip("/")
@@ -530,7 +530,7 @@ def ensure_harness_tools_and_skills(
     *,
     s3_bucket: str,
 ) -> None:
-    """Keep tools = websearch + code; skills = use-vault."""
+    """Keep tools = websearch + code; skills = my-vaults."""
     desired_tools = default_harness_tools()
     desired_skills = build_use_vault_skills(s3_bucket)
     h = control.get_harness(harnessId=harness_id)["harness"]
@@ -558,9 +558,9 @@ def ensure_harness_tools_and_skills(
         desired_skills
     )
     if tools_ok and skills_ok:
-        logger.info("  Harness tools/skills already exa + code + use-vault")
+        logger.info("  Harness tools/skills already exa + code + my-vaults")
         return
-    logger.info("  Updating harness tools/skills → exa + code + use-vault")
+    logger.info("  Updating harness tools/skills → exa + code + my-vaults")
     update_harness_safe(
         control,
         harness_id,
@@ -618,7 +618,7 @@ def create_or_get_harness(
     sharing_url: str = "",
     project_secret_prefix: str = "ob-note",
 ) -> dict[str, str]:
-    """Create PUBLIC harness with websearch + code interpreter + use-vault."""
+    """Create PUBLIC harness with websearch + code interpreter + my-vaults."""
     control = _control_client(region)
     harness_api_name = harness_name_for_api(project)
     logger.info("Creating/reusing harness %s", harness_api_name)

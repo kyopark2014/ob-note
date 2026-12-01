@@ -270,13 +270,13 @@ SSE 이벤트 예: `session`, `token`, `text`, `tool`, `tool_result`, `note_upda
 
 | 방식 | 적합한 경우 | 진입점 |
 |---|---|---|
-| **MCP + Skills** | MCP 클라이언트·AgentCore 앱 (권장) | [`MCP/use-vault/`](MCP/use-vault/) — `vault_*` 도구 + `skill://use-vault/SKILL.md` |
+| **MCP + Skills** | MCP 클라이언트·AgentCore 앱 (권장) | [`MCP/use-vault/`](MCP/use-vault/) — `vault_*` 도구 + `skill://my-vaults/SKILL.md` |
 | **search-note MCP** | Notes 그래프 검색 | [`MCP/search-note/`](MCP/search-note/) + [`create_mcp.py`](create_mcp.py) |
 
 인증: Secrets Manager `ob-note/vault-agent-token` (또는 동일 값의 `agentic-work/vault-agent-token`) → `Authorization: VaultAgent …`.
 
 워크플로 지침(폴더 규약·합니다체·deep link·Open Agent `VAULT_WRITE`)은  
-[`MCP/use-vault/skills/use-vault/SKILL.md`](MCP/use-vault/skills/use-vault/SKILL.md)가 **단일 소스**입니다.  
+[`MCP/use-vault/skills/my-vaults/SKILL.md`](MCP/use-vault/skills/my-vaults/SKILL.md)가 **단일 소스**입니다.  
 agentic-work는 Skills over MCP로 이 지침을 로드합니다 (`agentic-work/skills-over-mcp.md`).
 
 ### MCP 활용
@@ -641,8 +641,8 @@ python add_user.py --config config.json --username user01
    - ECS cluster `cluster-for-ob-note`
    - VPC + `alb-for-ob-note` (없으면 생성)
    - ACM + CloudFront `CloudFront-for-ob-note` (alias → `custom_domain`) → `sharing_url`
-1. **skills 업로드** (`MCP/use-vault/skills/use-vault` → `s3://…/skills/`)
-2. **AgentCore Harness** (`ob_note`, skill=`use-vault`, tools=`exa` + `code`) → `HARNESS_ARN`
+1. **skills 업로드** (`MCP/use-vault/skills/my-vaults` → `s3://…/skills/`)
+2. **AgentCore Harness** (`ob_note`, skill=`my-vaults`, tools=`exa` + `code`) → `HARNESS_ARN`
 3. ECR `ecr-for-ob-note` 빌드/푸시
 4. ALB rule `/*` → `TG-for-ob-note` (CloudFront origin header 조건)
 5. ECS `service-for-ob-note` on `cluster-for-ob-note`
