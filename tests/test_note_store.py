@@ -7,7 +7,7 @@ import pytest
 
 from tests.conftest import USER, s3_keys
 
-PREFIX = "tester@example.com/vault/"
+PREFIX = "tester/vault/"
 
 
 def test_create_read_update_keeps_note_id(aws):
@@ -273,8 +273,8 @@ def test_users_are_isolated(aws):
     ns.flush_outbox(user_id=None)
     ns.flush_outbox(user_id="other@example.com")
     keys = s3_keys()
-    assert keys["tester@example.com/vault/same.md"] == b"mine"
-    assert keys["other@example.com/vault/same.md"] == b"theirs"
+    assert keys["tester/vault/same.md"] == b"mine"
+    assert keys["other/vault/same.md"] == b"theirs"
 
 
 def test_local_cache_is_derived_from_dynamodb(aws):

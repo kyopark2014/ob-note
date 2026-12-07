@@ -245,7 +245,14 @@ def _sk(rel: str) -> str:
 
 
 def _s3_key_for(rel: str, user_id: Optional[str] = None) -> str:
-    return f"{vault_backend.user_segment(user_id)}/{vault_backend.S3_USER_VAULT_DIR}/{rel}"
+    return (
+        f"{vault_backend.s3_user_segment(user_id)}/"
+        f"{vault_backend.S3_USER_VAULT_DIR}/{rel}"
+    )
+
+
+def _s3_seg(user_id: Optional[str] = None) -> str:
+    return vault_backend.s3_user_segment(user_id)
 
 
 def _int(value: Any, default: int = 0) -> int:
@@ -1671,10 +1678,10 @@ def restore_settings(*, user_id: Optional[str] = None) -> int:
     objects. A fresh ECS task starts with an empty working dir, so bring back what
     is missing. Existing local files are never overwritten.
     """
-    seg = _seg(user_id)
-    if seg in _settings_restored:
+    identity = _seg(user_id)
+    if identity in _settings_restored:
         return 0
-    prefix = f"{seg}/{vault_backend.S3_USER_VAULT_DIR}/.vault/"
+    prefix = f"{_s3_seg(user_id)}/{vault_backend.S3_USER_VAULT_DIR}/.vault/"
     restored = 0
     try:
         with vault_backend.user_scope(user_id if user_id else vault_backend.current_user_id()):
@@ -1693,9 +1700,9 @@ def restore_settings(*, user_id: Optional[str] = None) -> int:
                 _s3().download_file(_bucket(), obj["Key"], str(tmp))
                 os.replace(tmp, dest)
                 restored += 1
-        _settings_restored.add(seg)
+        _settings_restored.add(identity)
     except Exception:  # noqa: BLE001 - retried on the next request
-        logger.warning("settings restore failed for %s", seg, exc_info=True)
+        logger.warning("settings restore failed for %s", identity, exc_info=True)
     return restored
 
 
@@ -1766,7 +1773,7 @@ def import_from_s3(
     on the version seen in the snapshot, so a concurrent app edit wins and the S3 change
     is reported as a conflict instead of overwriting it.
     """
-    seg = _seg(user_id)
+    seg = _s3_seg(user_id)
     prefix = f"{seg}/{vault_backend.S3_USER_VAULT_DIR}/"
     report: dict[str, Any] = {
         "added": 0, "updated": 0, "deleted": 0, "unchanged": 0,
@@ -1955,7 +1962,7 @@ def requeue(paths: list[str], *, user_id: Optional[str] = None) -> int:
 
 def verify(*, user_id: Optional[str] = None, deep: bool = True) -> dict[str, Any]:
     """Compare DynamoDB with the S3 originals (key set, size, md5 vs ETag)."""
-    seg = _seg(user_id)
+    seg = _s3_seg(user_id)
     prefix = f"{seg}/{vault_backend.S3_USER_VAULT_DIR}/"
     s3_objects: dict[str, dict[str, Any]] = {}
     paginator = _s3().get_paginator("list_objects_v2")

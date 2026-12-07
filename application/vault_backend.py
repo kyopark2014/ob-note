@@ -3,8 +3,9 @@
 Local working copy: ``data/{user}/vault/``. Opt-in S3 sync with VAULT_S3_ENABLE=1.
 
 Per-user isolation:
-  local working copy: data/{sanitize(user_id)}/vault/
-  S3 notes:           {sanitize(user_id)}/vault/…
+  local working copy: data/{email}/vault/
+  DynamoDB:           USER#{email}
+  S3 notes:           {email-local-part}/vault/…
   public share index: data/vault/_public/  and  s3 vault/_public/
 """
 
@@ -71,11 +72,20 @@ def user_scope(user_id: Optional[str]) -> Iterator[None]:
 
 
 def user_segment(user_id: Optional[str] = None) -> str:
-    """Sanitize email/user id into a single path segment (required)."""
+    """Sanitize email/user id for DynamoDB ``USER#`` and local ``data/{user}/``."""
     uid = user_id if user_id is not None else current_user_id()
     segment = utils.sanitize_user_path_segment(uid)
     if not segment:
         raise RuntimeError("vault user_id is required for per-user storage")
+    return segment
+
+
+def s3_user_segment(user_id: Optional[str] = None) -> str:
+    """Sanitize email/user id for S3 object prefixes (local-part only)."""
+    uid = user_id if user_id is not None else current_user_id()
+    segment = utils.s3_storage_user_segment(uid)
+    if not segment:
+        raise RuntimeError("vault user_id is required for per-user S3 storage")
     return segment
 
 
@@ -155,8 +165,8 @@ def s3_bucket_and_region() -> tuple[Optional[str], str]:
 
 
 def s3_prefix(user_id: Optional[str] = None) -> str:
-    """Per-user S3 prefix: ``{user}/vault/``."""
-    return f"{user_segment(user_id)}/{S3_USER_VAULT_DIR}/"
+    """Per-user S3 prefix: ``{local-part}/vault/`` (email domain stripped)."""
+    return f"{s3_user_segment(user_id)}/{S3_USER_VAULT_DIR}/"
 
 
 def s3_public_prefix() -> str:

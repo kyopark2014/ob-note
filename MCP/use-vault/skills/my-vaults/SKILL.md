@@ -110,10 +110,11 @@ standalone **ob-note** vault의 마크다운 노트 규칙과 워크플로입니
 
 ### 절차
 
-1. `vault_tree` 또는 `vault_list`로 기존 폴더를 확인합니다.
+1. 폴더 존재 확인은 **`vault_tree`만** 사용합니다. `vault_list`는 사용자가 목록을 요청할 때만 씁니다(추가/작성 전에 전체 노트를 나열하지 마세요).
 2. 노트 주제에 맞는 폴더가 **이미 있으면 그 폴더를 재사용**합니다.
 3. 없으면 `vault_mkdir`로 새 카테고리 폴더를 만든 뒤 그 안에 노트를 저장합니다.
 4. 경로 형식: `<Category>/<NoteTitle>.md` (예: `Meeting/Sprint-Review.md`)
+5. 이미 조회·출력한 list/search 결과는 같은 턴에서 다시 나열하지 마세요.
 
 ### 카테고리 예시
 
@@ -152,16 +153,19 @@ standalone **ob-note** vault의 마크다운 노트 규칙과 워크플로입니
 ## Quick Start (MCP)
 
 ```text
-vault_health(actor_id="kyopark2014@gmail.com")
-vault_list(actor_id="kyopark2014@gmail.com")
+# 작성 흐름 예 (목록 덤프 없이)
 vault_tree(actor_id="kyopark2014@gmail.com")
-vault_read(actor_id="kyopark2014@gmail.com", path="Productivity/Convention.md")
-vault_search(actor_id="kyopark2014@gmail.com", query="온톨로지")
 vault_mkdir(actor_id="kyopark2014@gmail.com", path="Meeting")
 vault_write(actor_id="kyopark2014@gmail.com", path="Meeting/Sprint-Review.md", content="# Sprint Review\n\n본문")
 vault_append(actor_id="kyopark2014@gmail.com", path="Agent/Runtime-Log.md", content="\n## Update\n- item\n")
 vault_str_replace(actor_id="kyopark2014@gmail.com", path="Meeting/Sprint-Review.md", old_string="## 결론\n\n초안", new_string="## 결론\n\n확정안")
 vault_upload(actor_id="kyopark2014@gmail.com", path="Meeting/diagram.png", content_base64="…")
+
+# 조회 예 (사용자가 목록·검색·읽기를 요청할 때)
+vault_health(actor_id="kyopark2014@gmail.com")
+vault_list(actor_id="kyopark2014@gmail.com")
+vault_read(actor_id="kyopark2014@gmail.com", path="Productivity/Convention.md")
+vault_search(actor_id="kyopark2014@gmail.com", query="온톨로지")
 ```
 
 쓰기 본문은 항상 `# 제목`으로 시작하세요 (frontmatter 금지). **루트 저장 금지**.  
@@ -206,7 +210,7 @@ vault_upload(
 
 ## Response tips
 
-- `vault_list`/`vault_search` 결과는 path(+ `url`) 표로 정리하세요.
+- `vault_list`/`vault_search` 결과는 **사용자가 목록·검색을 요청했을 때만** path(+ `url`) 표로 정리하세요. 같은 결과를 이어서 반복 출력하지 마세요.
 - `vault_read`는 title·tags·backlinks를 함께 보여준 뒤 본문 요약을 하세요. 상단에 deep link를 넣으세요.
 - 쓰기 성공 시 path · `url` · `ok: true`를 짧게 확인하면 됩니다. `vault_str_replace`는 `replacements` 횟수도 함께 확인하세요. `vault_upload`는 path·size를 확인한 뒤 노트에는 상대경로만 넣으세요.
 - 새 노트는 frontmatter 없이 `# 제목` + 본문만, **카테고리 폴더 경로**와 deep link를 사용자에게 알려 주세요.

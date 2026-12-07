@@ -35,7 +35,13 @@ def persistence_enabled() -> bool:
 
 
 def _user_segment(user_id: Optional[str] = None) -> str:
+    """Local working-copy segment (full email)."""
     return vault_backend.user_segment(user_id)
+
+
+def _s3_user_segment(user_id: Optional[str] = None) -> str:
+    """S3 Files mount segment (email local-part)."""
+    return vault_backend.s3_user_segment(user_id)
 
 
 def working_notes_db_path(user_id: Optional[str] = None) -> str:
@@ -50,7 +56,7 @@ def working_notes_db_path(user_id: Optional[str] = None) -> str:
 
 
 def durable_notes_db_path(user_id: Optional[str] = None) -> str:
-    return str(backend.durable_user_notes_db_path(_user_segment(user_id)))
+    return str(backend.durable_user_notes_db_path(_s3_user_segment(user_id)))
 
 def _db_ready(path: str) -> bool:
     return os.path.isfile(path) and os.path.getsize(path) > 0

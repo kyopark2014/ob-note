@@ -74,6 +74,10 @@ def sanitize_user_path_segment(user_id: str | None) -> str | None:
     return app_utils.sanitize_user_path_segment(user_id)
 
 
+def s3_storage_user_segment(user_id: str | None) -> str | None:
+    return app_utils.s3_storage_user_segment(user_id)
+
+
 def documents_storage_base() -> Path:
     """Data root (``data/``). Per-user files live in ``{root}/{user}/documents``.
 
@@ -621,8 +625,8 @@ def _session_upload_content_type(file_name: str) -> str:
 
 
 def documents_projects_s3_key(file_name: str, user_id: str | None = None) -> str:
-    """Build ``{user}/documents/projects/{file}`` staging key."""
-    segment = sanitize_user_path_segment(user_id) or "default"
+    """Build ``{local-part}/documents/projects/{file}`` staging key."""
+    segment = s3_storage_user_segment(user_id) or "default"
     safe_name = nfc_filename(file_name, default="upload.bin")
     return f"{segment}/documents/projects/{safe_name}"
 
@@ -768,7 +772,7 @@ def materialize_documents_projects_from_s3(
 
 
 def documents_drawings_s3_key(file_name: str, user_id: str | None = None) -> str:
-    segment = sanitize_user_path_segment(user_id) or "default"
+    segment = s3_storage_user_segment(user_id) or "default"
     safe_name = nfc_filename(file_name, default="upload.bin")
     return f"{segment}/documents/drawings/{safe_name}"
 
@@ -921,7 +925,7 @@ def documents_project_pdf_public_url(
     safe_name = nfc_filename(file_name)
     if not safe_name:
         return None
-    segment = sanitize_user_path_segment(user_id) or "default"
+    segment = s3_storage_user_segment(user_id) or "default"
     relative = (
         f"{parse.quote(segment)}/documents/projects/"
         f"{parse.quote(safe_name)}"
@@ -937,7 +941,7 @@ def documents_drawing_pdf_public_url(
     safe_name = nfc_filename(file_name)
     if not safe_name:
         return None
-    segment = sanitize_user_path_segment(user_id) or "default"
+    segment = s3_storage_user_segment(user_id) or "default"
     relative = (
         f"{parse.quote(segment)}/documents/drawings/"
         f"{parse.quote(safe_name)}"
@@ -946,7 +950,7 @@ def documents_drawing_pdf_public_url(
 
 
 def documents_md_artifacts_s3_key(file_name: str, user_id: str | None = None) -> str:
-    segment = sanitize_user_path_segment(user_id) or "default"
+    segment = s3_storage_user_segment(user_id) or "default"
     safe_name = nfc_filename(file_name, default="document.md")
     if not safe_name.lower().endswith(".md"):
         safe_name = f"{os.path.splitext(safe_name)[0]}.md"
@@ -957,7 +961,7 @@ def documents_md_artifacts_s3_key(file_name: str, user_id: str | None = None) ->
 def documents_md_runtime_workspace_s3_key(
     file_name: str, user_id: str | None = None
 ) -> str:
-    segment = sanitize_user_path_segment(user_id) or "default"
+    segment = s3_storage_user_segment(user_id) or "default"
     safe_name = nfc_filename(file_name, default="document.md")
     if not safe_name.lower().endswith(".md"):
         safe_name = f"{os.path.splitext(safe_name)[0]}.md"

@@ -6,7 +6,7 @@ import boto3
 
 from tests.conftest import BUCKET, USER, s3_keys
 
-PREFIX = "tester@example.com/vault/"
+PREFIX = "tester/vault/"
 
 
 def s3():

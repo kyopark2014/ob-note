@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from tests.conftest import USER, s3_keys
 
-PREFIX = "tester@example.com/vault/"
+PREFIX = "tester/vault/"
 
 
 @pytest.fixture()

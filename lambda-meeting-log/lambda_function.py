@@ -127,7 +127,7 @@ def _query(event: Dict[str, Any], name: str) -> str:
 
 
 def _sanitize_user_segment(user_id: str) -> str:
-    """Single path segment. Matches ob-note ``sanitize_user_path_segment``."""
+    """Identity path segment. Matches ob-note ``sanitize_user_path_segment``."""
     segment = (
         (user_id or "")
         .strip()
@@ -144,13 +144,22 @@ def _sanitize_user_segment(user_id: str) -> str:
     return segment
 
 
+def _s3_storage_user_segment(user_id: str) -> str:
+    """S3 prefix segment (email local-part). Matches ob-note ``s3_storage_user_segment``."""
+    segment = _sanitize_user_segment(user_id)
+    if "@" in segment:
+        local = segment.split("@", 1)[0].strip()
+        return _sanitize_user_segment(local) if local else segment
+    return segment
+
+
 def _user_tag(user_id: str) -> str:
     """Short stable hash embedded in job names to bind a job to its owner."""
     return hashlib.sha256(_sanitize_user_segment(user_id).encode("utf-8")).hexdigest()[:16]
 
 
 def _user_audio_prefix(user_id: str) -> str:
-    return f"{_sanitize_user_segment(user_id)}/{AUDIO_SUFFIX}"
+    return f"{_s3_storage_user_segment(user_id)}/{AUDIO_SUFFIX}"
 
 
 def _parse_body(event: Dict[str, Any]) -> Dict[str, Any]:

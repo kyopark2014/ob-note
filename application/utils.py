@@ -24,10 +24,11 @@ RESERVED_VAULT_SEGMENTS = frozenset({"_public", "_legacy"})
 
 
 def sanitize_user_path_segment(user_id: str | None) -> str | None:
-    """Return a safe single path segment for per-user vault folders, or None.
+    """Return a safe single path segment for identity/local paths, or None.
 
-    Mirrors agentic-work: collapse separators so user_id cannot escape the
-    intended prefix (e.g. email ``a@b.com`` → ``a@b.com``).
+    Login email is preserved (``a@b.com`` → ``a@b.com``) for DynamoDB ``USER#``
+    and local ``data/{user}/…``. S3 object keys use
+    :func:`s3_storage_user_segment` instead (local-part only).
     """
     if not user_id:
         return None
@@ -44,6 +45,22 @@ def sanitize_user_path_segment(user_id: str | None) -> str | None:
         # Leading underscore is reserved for system folders (_public, …).
         segment = "u_" + segment.lstrip("_")
     return segment or None
+
+
+def s3_storage_user_segment(user_id: str | None) -> str | None:
+    """S3 key prefix segment: email local-part only (``user@domain`` → ``user``).
+
+    DynamoDB / local cache keep the full sanitized email via
+    :func:`sanitize_user_path_segment`. S3 prefixes drop ``@`` so paths stay
+    compatible with Managed KB filters and are easier to browse.
+    """
+    segment = sanitize_user_path_segment(user_id)
+    if not segment:
+        return None
+    if "@" in segment:
+        local = segment.split("@", 1)[0].strip()
+        return sanitize_user_path_segment(local) or local or None
+    return segment
 
 
 def load_config() -> dict[str, Any]:

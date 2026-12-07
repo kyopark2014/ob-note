@@ -213,10 +213,12 @@ def _backup_destination(segment: str, zip_name: str) -> tuple[Path, bool]:
 
 
 def _s3_backup_key(segment: str, zip_name: str) -> str:
+    """S3 backup object key. ``segment`` may be email; domain is stripped for S3."""
     prefix = app_data_backend.S3_FILES_PREFIX
     if prefix and not prefix.endswith("/"):
         prefix += "/"
-    return f"{prefix}{segment}/backup/{zip_name}"
+    s3_seg = vault_backend.s3_user_segment(segment)
+    return f"{prefix}{s3_seg}/backup/{zip_name}"
 
 
 def _backup_dir(segment: str) -> Path:
