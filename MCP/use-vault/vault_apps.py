@@ -19,7 +19,8 @@ from typing import Any
 from urllib.parse import quote_plus
 
 import vault_client as vault
-from mcp.server.apps import Apps, ResourceCsp
+from mcp.server.apps import Apps, ResourceCsp, client_supports_apps
+from mcp.server.mcpserver import Context
 from mcp.types import CallToolResult, TextContent
 
 logging.basicConfig(
@@ -106,8 +107,61 @@ def _error(exc: Exception) -> CallToolResult:
     )
 
 
-@apps.tool(resource_uri=VIEW_URI, meta={"ui/resourceUri": VIEW_URI})
-def vault_tree(actor_id: str = vault.DEFAULT_ACTOR_ID) -> CallToolResult:
+def _count_notes(node: Any) -> int:
+    """Count non-folder leaves under a tree node."""
+    if isinstance(node, list):
+        return sum(_count_notes(n) for n in node)
+    if not isinstance(node, dict):
+        return 0
+    if node.get("type") == "folder":
+        return _count_notes(node.get("children") or [])
+    return 1
+
+
+def _compact_tree_text(enriched: dict[str, Any]) -> str:
+    """Text-only fallback for ``vault_tree`` (MCP Apps spec: servers SHOULD degrade
+    to text when the client did not negotiate ``text/html;profile=mcp-app``).
+
+    The full tree is ~200KB for a large vault and overflows model/tool-result
+    limits; a text-only client gets per-folder counts plus a pointer to
+    ``vault_list`` instead. ``structuredContent`` still carries the full tree.
+    """
+    children = enriched.get("children") or []
+    folders = [
+        {"name": c.get("name"), "notes": _count_notes(c)}
+        for c in children
+        if isinstance(c, dict) and c.get("type") == "folder"
+    ]
+    root_notes = [c for c in children if isinstance(c, dict) and c.get("type") != "folder"]
+    return vault.to_json(
+        {
+            "ok": True,
+            "kind": "tree",
+            "compact": True,
+            "total_notes": _count_notes(children),
+            "folders": folders,
+            "root_notes": len(root_notes),
+            "hint": "Full tree omitted for clients without MCP Apps UI support; "
+            "call vault_list(prefix=<folder>) for a folder's notes with links.",
+        }
+    )
+
+
+def _ui_supported(ctx: Context | None) -> bool:
+    """Whether the client negotiated MCP Apps (``mimeTypes`` incl. mcp-app).
+
+    Unknown/absent context counts as unsupported so text stays model-friendly.
+    """
+    if ctx is None:
+        return False
+    try:
+        return client_supports_apps(ctx)
+    except Exception:  # noqa: BLE001 - capability lookup must never fail a tool call
+        return False
+
+
+@apps.tool(resource_uri=VIEW_URI)
+def vault_tree(actor_id: str = vault.DEFAULT_ACTOR_ID, ctx: Context | None = None) -> CallToolResult:
     """
     Return the full file tree for the caller's vault (GET /api/files/tree).
 
@@ -117,12 +171,21 @@ def vault_tree(actor_id: str = vault.DEFAULT_ACTOR_ID) -> CallToolResult:
     try:
         uid = _require_actor(actor_id)
         logger.info("vault_tree actor_id=%s", uid)
-        return _result("tree", vault.api_request("GET", "/api/files/tree", user_id=uid))
+        supported = _ui_supported(ctx)
+        logger.info("vault_tree ui_supported=%s", supported)
+        result = _result("tree", vault.api_request("GET", "/api/files/tree", user_id=uid))
+        if not supported:
+            enriched = result.structured_content or {}
+            result = CallToolResult(
+                content=[TextContent(type="text", text=_compact_tree_text(enriched))],
+                structured_content=enriched,
+            )
+        return result
     except Exception as e:
         return _error(e)
 
 
-@apps.tool(resource_uri=VIEW_URI, meta={"ui/resourceUri": VIEW_URI})
+@apps.tool(resource_uri=VIEW_URI)
 def vault_list(actor_id: str = vault.DEFAULT_ACTOR_ID, prefix: str = "", ext: str = "md") -> CallToolResult:
     """
     List files under a vault folder prefix (GET /api/files/list).
@@ -172,7 +235,7 @@ def _note_ui_payload(body: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-@apps.tool(resource_uri=VIEW_URI, meta={"ui/resourceUri": VIEW_URI})
+@apps.tool(resource_uri=VIEW_URI)
 def vault_read(path: str, actor_id: str = vault.DEFAULT_ACTOR_ID, raw: bool = False) -> CallToolResult:
     """
     Read a vault note (GET /api/files/read).
@@ -300,7 +363,7 @@ def vault_asset(path: str, actor_id: str = vault.DEFAULT_ACTOR_ID) -> CallToolRe
         return _error(e)
 
 
-@apps.tool(resource_uri=VIEW_URI, meta={"ui/resourceUri": VIEW_URI})
+@apps.tool(resource_uri=VIEW_URI)
 def vault_search(query: str, actor_id: str = vault.DEFAULT_ACTOR_ID, limit: int = 50) -> CallToolResult:
     """
     Full-text search over the vault index (GET /api/search).
@@ -324,7 +387,7 @@ def vault_search(query: str, actor_id: str = vault.DEFAULT_ACTOR_ID, limit: int 
         return _error(e)
 
 
-@apps.tool(resource_uri=VIEW_URI, meta={"ui/resourceUri": VIEW_URI})
+@apps.tool(resource_uri=VIEW_URI)
 def vault_graph(actor_id: str = vault.DEFAULT_ACTOR_ID) -> CallToolResult:
     """
     Return the wiki-link graph for the vault (GET /api/graph).
@@ -340,7 +403,7 @@ def vault_graph(actor_id: str = vault.DEFAULT_ACTOR_ID) -> CallToolResult:
         return _error(e)
 
 
-@apps.tool(resource_uri=VIEW_URI, meta={"ui/resourceUri": VIEW_URI})
+@apps.tool(resource_uri=VIEW_URI)
 def vault_backlinks(path: str, actor_id: str = vault.DEFAULT_ACTOR_ID) -> CallToolResult:
     """
     Return notes that link to the given note (GET /api/graph/backlinks).
