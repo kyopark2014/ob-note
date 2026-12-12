@@ -407,7 +407,8 @@ function CodeBlockView({ node }: NodeViewProps) {
 
 const lowlight = createLowlight(common);
 
-const VaultCodeBlock = CodeBlockLowlight.configure({ lowlight }).extend({
+// Blocks without a language stay uncoloured, as on GitHub (no highlightAuto guessing).
+const VaultCodeBlock = CodeBlockLowlight.configure({ lowlight, defaultLanguage: "plaintext" }).extend({
   addNodeView() {
     return ReactNodeViewRenderer(CodeBlockView);
   },

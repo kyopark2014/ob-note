@@ -1316,6 +1316,8 @@ html[data-theme="light"] .preview-pane code.language-shell .hljs-built_in {
   border: 1px solid var(--border);
   padding: 6px 13px;
   text-align: left;
+  word-break: keep-all;
+  overflow-wrap: break-word;
 }
 
 .preview-pane th {
