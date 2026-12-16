@@ -139,12 +139,15 @@ body {
 }
 .k-md-table-wrap {
   width: 100%;
-  overflow-x: auto;
+  max-width: 100%;
+  overflow-x: hidden;
   margin: 1em 0;
 }
 .k-md table {
   border-collapse: collapse;
   width: 100%;
+  max-width: 100%;
+  table-layout: fixed;
   font-size: .95em;
 }
 .k-md th, .k-md td {
@@ -152,6 +155,9 @@ body {
   padding: 6px 10px;
   text-align: left;
   vertical-align: top;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .k-md th {
   font-weight: 600;
@@ -226,6 +232,8 @@ body {
 .markdown-body table {
   border-collapse: collapse;
   width: 100%;
+  max-width: 100%;
+  table-layout: fixed;
   margin: 1em 0;
   font-size: 14px;
 }
@@ -234,6 +242,9 @@ body {
   padding: 6px 10px;
   text-align: left;
   vertical-align: top;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .markdown-body th {
   font-weight: 600;

@@ -1301,10 +1301,11 @@ html[data-theme="light"] .preview-pane code.language-shell .hljs-built_in {
 }
 
 .preview-pane table {
-  display: block;
-  width: max-content;
+  display: table;
+  width: 100%;
   max-width: 100%;
-  overflow: auto;
+  table-layout: fixed;
+  overflow: visible;
   border-spacing: 0;
   border-collapse: collapse;
   margin: 0 0 1rem;
@@ -1316,8 +1317,9 @@ html[data-theme="light"] .preview-pane code.language-shell .hljs-built_in {
   border: 1px solid var(--border);
   padding: 6px 13px;
   text-align: left;
-  word-break: keep-all;
-  overflow-wrap: break-word;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .preview-pane th {

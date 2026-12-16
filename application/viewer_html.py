@@ -518,6 +518,8 @@ _MARKDOWN_BODY_CSS = """
     .markdown-body table {
       border-collapse: collapse;
       width: 100%;
+      max-width: 100%;
+      table-layout: fixed;
       margin: 1em 0;
       font-size: 14px;
     }
@@ -525,6 +527,10 @@ _MARKDOWN_BODY_CSS = """
       border: 1px solid #30363d;
       padding: 6px 10px;
       text-align: left;
+      vertical-align: top;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
     .markdown-body a { color: #58a6ff; }
     .markdown-body a[href^="#"] {

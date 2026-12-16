@@ -4,6 +4,9 @@
 Hardcodes obsolete resource names from config.ob-docs.backup.json.
 Does NOT touch the live ob-note stack.
 
+Also removes orphaned ``service-for-ob-docs`` from ``cluster-for-agentic-work``
+when present (subnet/TG already deleted after the 2026-09 cutover).
+
 Usage:
   python cleanup_ob_docs_legacy.py --yes
   python cleanup_ob_docs_legacy.py --yes --keep-s3
@@ -34,6 +37,11 @@ BACKUP = ROOT / "config.ob-docs.backup.json"
 
 PROJECT = "ob-docs"
 CLUSTER = f"cluster-for-{PROJECT}"
+# Historical cutover also left the ECS service on the shared agentic-work cluster.
+ORPHAN_CLUSTERS = (
+    CLUSTER,
+    "cluster-for-agentic-work",
+)
 SERVICE_NAME = f"service-for-{PROJECT}"
 TASK_FAMILY = f"task-for-{PROJECT}"
 TG_NAME = f"TG-for-{PROJECT}"
@@ -209,20 +217,31 @@ def main() -> int:
 
     logger.info("=== Cleaning legacy project %s ===", PROJECT)
 
-    try:
-        ecs.update_service(
-            cluster=CLUSTER, service=SERVICE_NAME, desiredCount=0
-        )
-        ecs.delete_service(cluster=CLUSTER, service=SERVICE_NAME, force=True)
-        logger.info("Deleted ECS service %s", SERVICE_NAME)
-    except ClientError as e:
-        logger.info("ECS service: %s", e)
+    for cluster_name in ORPHAN_CLUSTERS:
+        try:
+            ecs.update_service(
+                cluster=cluster_name, service=SERVICE_NAME, desiredCount=0
+            )
+            ecs.delete_service(
+                cluster=cluster_name, service=SERVICE_NAME, force=True
+            )
+            logger.info(
+                "Deleted ECS service %s from cluster %s",
+                SERVICE_NAME,
+                cluster_name,
+            )
+        except ClientError as e:
+            logger.info("ECS service on %s: %s", cluster_name, e)
 
     try:
-        for td in ecs.list_task_definitions(familyPrefix=TASK_FAMILY).get(
-            "taskDefinitionArns"
-        ) or []:
-            ecs.deregister_task_definition(taskDefinition=td)
+        for status in ("ACTIVE", "INACTIVE"):
+            for td in ecs.list_task_definitions(
+                familyPrefix=TASK_FAMILY, status=status
+            ).get("taskDefinitionArns") or []:
+                try:
+                    ecs.deregister_task_definition(taskDefinition=td)
+                except ClientError as e:
+                    logger.info("task def %s: %s", td, e)
     except ClientError as e:
         logger.info("task defs: %s", e)
 
