@@ -519,7 +519,7 @@ _MARKDOWN_BODY_CSS = """
       border-collapse: collapse;
       width: 100%;
       max-width: 100%;
-      table-layout: fixed;
+      table-layout: auto;
       margin: 1em 0;
       font-size: 14px;
     }
