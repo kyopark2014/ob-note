@@ -784,7 +784,7 @@ export default function App() {
   const [saving, setSaving] = useState(false);
   const [draftFolder, setDraftFolder] = useState<{ parentPath: string } | null>(null);
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
-  /** Path currently being created / renamed (shows spinner in the file tree). */
+  /** Path currently being created / renamed / duplicated / deleted (tree spinner). */
   const [treeBusyPath, setTreeBusyPath] = useState<string | null>(null);
   /** True while New note → writeFile is in flight (header button spinner). */
   const [creatingNote, setCreatingNote] = useState(false);
@@ -2913,12 +2913,16 @@ export default function App() {
         return;
       }
       if (action === "duplicate") {
+        setTreeBusyPath(path);
         try {
           const res = await api.duplicate(path);
+          setTreeBusyPath(res.to);
           await refreshTree();
           await openFile(res.to);
         } catch (err) {
           void showAlert(err instanceof Error ? err.message : String(err));
+        } finally {
+          setTreeBusyPath(null);
         }
         return;
       }
@@ -2939,6 +2943,7 @@ export default function App() {
           dontAskAgainKey: "delete-file",
         });
         if (!ok) return;
+        setTreeBusyPath(path);
         try {
           await api.deletePath(path);
           invalidateCachedNote(path);
@@ -2955,6 +2960,8 @@ export default function App() {
         } catch (err) {
           void showAlert(err instanceof Error ? err.message : String(err));
           await refreshTreeAfterMutation();
+        } finally {
+          setTreeBusyPath(null);
         }
       }
     },
@@ -3182,12 +3189,16 @@ export default function App() {
         return;
       }
       if (action === "duplicate") {
+        setTreeBusyPath(path);
         try {
           const res = await api.duplicate(path);
+          setTreeBusyPath(res.to);
           setSelectedFolder(res.to);
           await refreshTree();
         } catch (err) {
           void showAlert(err instanceof Error ? err.message : String(err));
+        } finally {
+          setTreeBusyPath(null);
         }
         return;
       }
@@ -3225,6 +3236,7 @@ export default function App() {
           dontAskAgainKey: "delete-folder",
         });
         if (!ok) return;
+        setTreeBusyPath(path);
         try {
           await api.deletePath(path);
           invalidateCachedNote(path);
@@ -3246,6 +3258,8 @@ export default function App() {
         } catch (err) {
           void showAlert(err instanceof Error ? err.message : String(err));
           await refreshTreeAfterMutation();
+        } finally {
+          setTreeBusyPath(null);
         }
       }
     },
