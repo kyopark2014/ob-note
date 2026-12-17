@@ -1,6 +1,8 @@
 :root {
   --font: "IBM Plex Sans", "Apple SD Gothic Neo", sans-serif;
-  --mono: "IBM Plex Mono", ui-monospace, monospace;
+  /* GitHub markdown / code edit stack */
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono",
+    "Apple SD Gothic Neo", "Noto Sans Mono CJK KR", monospace;
   --rail-w: 48px;
   --sidebar-w: 280px;
   --tab-h: 36px;
@@ -605,10 +607,43 @@ body.is-resizing-sidebar iframe {
   animation: tree-refresh-spin 0.8s linear infinite;
 }
 
+.icon-btn.is-busy {
+  position: relative;
+  pointer-events: none;
+}
+
+.icon-btn.is-busy > svg {
+  opacity: 0;
+}
+
+.icon-btn.is-busy::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--accent) 25%, transparent);
+  border-top-color: var(--accent);
+  animation: tree-refresh-spin 0.8s linear infinite;
+}
+
 @keyframes tree-refresh-spin {
   to {
     transform: rotate(360deg);
   }
+}
+
+.tree-item-spinner {
+  flex-shrink: 0;
+  width: 12px;
+  height: 12px;
+  margin-left: 6px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--accent) 25%, transparent);
+  border-top-color: var(--accent);
+  animation: tree-refresh-spin 0.8s linear infinite;
 }
 
 .icon-btn[data-tooltip]::after {
@@ -979,6 +1014,11 @@ html[data-theme="light"] .tree-item.selected {
   -webkit-overflow-scrolling: touch;
 }
 
+/* Edit: allow horizontal scroll for long lines (GitHub soft-wrap off). */
+.content:has(.editor-pane) {
+  overflow-x: auto;
+}
+
 /* Shared thin scrollbar (note view baseline) for file / note / agent panels */
 .content,
 .sidebar-body,
@@ -1022,9 +1062,76 @@ html[data-theme="light"] .tree-item.selected {
   padding: 28px 32px 80px;
 }
 
-.editor-pane textarea {
+/* Edit pane grows with content width; .content scrolls horizontally. */
+.editor-pane {
+  overflow-x: visible;
+  width: max-content;
+  min-width: 100%;
+  max-width: none;
+  box-sizing: border-box;
+}
+
+/* Highlight mirror under transparent textarea (GitHub URL color + underline). */
+.editor-stack {
+  position: relative;
   display: block;
-  width: 100%;
+  width: max-content;
+  min-width: 100%;
+}
+
+.editor-highlight {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+  overflow: hidden;
+  pointer-events: none;
+  font-family: var(--mono);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.5;
+  letter-spacing: normal;
+  tab-size: 4;
+  white-space: pre;
+  word-wrap: normal;
+  overflow-wrap: normal;
+  color: var(--text);
+  background: transparent;
+}
+
+/* GitHub markdown edit: underline entire [text](url); color the URL. */
+.editor-highlight .md-link {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-thickness: 1px;
+}
+
+.editor-highlight .md-url {
+  color: var(--link);
+}
+
+html[data-theme="light"] .editor-highlight .md-url {
+  color: #0969da;
+}
+
+/* GitHub prettylights-style strong/emphasis/heading in source. */
+.editor-highlight .md-strong,
+.editor-highlight .md-heading {
+  font-weight: 700;
+}
+
+.editor-highlight .md-em {
+  font-style: italic;
+}
+
+/* Raw markdown edit — match GitHub Edit (monospace, no soft wrap). */
+.editor-pane textarea {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: max-content;
+  min-width: 100%;
   min-height: calc(100% - 0px);
   height: auto;
   background: transparent;
@@ -1034,9 +1141,31 @@ html[data-theme="light"] .tree-item.selected {
   overflow: hidden;
   font-family: var(--mono);
   font-size: 14px;
-  line-height: 1.65;
-  color: var(--text);
+  font-weight: 400;
+  line-height: 1.5;
+  letter-spacing: normal;
+  tab-size: 4;
+  white-space: pre;
+  word-wrap: normal;
+  overflow-wrap: normal;
+  /* Mirror paints ink; caret stays visible. */
+  color: transparent;
+  caret-color: var(--text);
   field-sizing: content;
+}
+
+.editor-pane textarea::selection {
+  background: rgba(68, 147, 248, 0.35);
+  color: transparent;
+}
+
+/* IME composition: show real textarea ink so candidates stay visible. */
+.editor-stack.is-composing .editor-highlight {
+  visibility: hidden;
+}
+
+.editor-stack.is-composing textarea {
+  color: var(--text);
 }
 
 .preview-pane {
@@ -1117,17 +1246,6 @@ html[data-theme="light"] .tree-item.selected {
 
 .preview-pane .vault-code-block {
   position: relative;
-}
-
-.preview-pane .mermaid-source-toggle {
-  margin-top: 8px;
-  background: transparent;
-  border: 1px solid var(--border);
-  color: var(--text-muted);
-  border-radius: 4px;
-  font-size: 12px;
-  padding: 2px 8px;
-  cursor: pointer;
 }
 
 .preview-pane .raw-html-comment {
@@ -1245,9 +1363,20 @@ html[data-theme="light"] .preview-pane .wiki-link:not(.missing) {
   margin: 0 0 1rem;
 }
 
+.preview-pane .vault-code-block:has(.mermaid-block) {
+  margin: 0.75em 0;
+}
+
 .preview-pane .vault-code-block pre {
   margin: 0;
   padding: 16px;
+}
+
+.preview-pane .vault-code-block:has(.mermaid-block) pre.mermaid-source-collapsed {
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
 }
 
 html[data-theme="light"] .preview-pane pre {
@@ -1273,20 +1402,48 @@ html[data-theme="light"] .preview-pane code.language-shell .hljs-built_in {
   font-size: 100%;
 }
 
-.preview-pane .mermaid-block {
-  margin: 1em 0;
+/* Match agentic-work: no frame; intrinsic size, centered; shrink when wider than pane. */
+.preview-pane .mermaid-block,
+.preview-pane .vault-code-block:has(.mermaid-block) {
+  margin: 0.75em 0;
+  padding: 0;
+  max-width: 100%;
+  overflow: visible;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  text-align: center;
+}
+
+.preview-pane .mermaid-block.mermaid-error,
+.preview-pane .mermaid-block.mermaid-loading {
   padding: 12px 14px;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--bg-elevated);
-  overflow-x: auto;
+  text-align: left;
 }
 
 .preview-pane .mermaid-block svg {
   display: block;
+  width: auto;
   max-width: 100%;
   height: auto;
-  margin: 0 auto;
+  margin-left: auto;
+  margin-right: auto;
+  overflow: visible;
+  background: transparent;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+.preview-pane .mermaid-block svg rect.background {
+  fill: transparent;
+}
+
+.preview-pane .mermaid-block svg .edgeLabel rect {
+  stroke: none;
+  fill: var(--bg);
 }
 
 .preview-pane .mermaid-loading {

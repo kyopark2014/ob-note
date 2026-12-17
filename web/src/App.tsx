@@ -562,6 +562,56 @@ function isTextEntryTarget(target: EventTarget | null): boolean {
   return !!target.closest("input, textarea, select, [contenteditable='true']");
 }
 
+/** Escape text for the edit-mode URL highlight mirror. */
+function escapeEditorHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+/**
+ * GitHub-like source highlights (one pass, longest/priority first):
+ * 1 markdown link  2 bare URL  3 strong  4 emphasis  5 heading line
+ */
+const EDITOR_TOKEN_RE =
+  /(!?\[([^\]]*)\]\(([^)\s]+)\))|(https?:\/\/[^\s<>"'`\]\)]+)|(\*\*[^*]+?\*\*|__[^_]+?__)|(\*[^*\n]+?\*|_[^_\n]+?_)|(^#{1,6}[ \t][^\n]*)/gm;
+
+/** Build highlight HTML matching GitHub markdown source styling. */
+function editorHighlightHtml(text: string): string {
+  let html = "";
+  let last = 0;
+  EDITOR_TOKEN_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = EDITOR_TOKEN_RE.exec(text)) !== null) {
+    html += escapeEditorHtml(text.slice(last, match.index));
+    const full = match[0];
+    if (match[1] !== undefined) {
+      // [label](url) — underline whole link; color URL (groups 2/3).
+      const bang = full.startsWith("!") ? "!" : "";
+      html +=
+        `<span class="md-link">${bang}[${escapeEditorHtml(match[2])}](` +
+        `<span class="md-url">${escapeEditorHtml(match[3])}</span>)</span>`;
+    } else if (match[4] !== undefined) {
+      html += `<span class="md-link md-url">${escapeEditorHtml(full)}</span>`;
+    } else if (match[5] !== undefined) {
+      // GitHub: bold entire **strong** span including markers.
+      html += `<span class="md-strong">${escapeEditorHtml(full)}</span>`;
+    } else if (match[6] !== undefined) {
+      html += `<span class="md-em">${escapeEditorHtml(full)}</span>`;
+    } else if (match[7] !== undefined) {
+      html += `<span class="md-heading">${escapeEditorHtml(full)}</span>`;
+    } else {
+      html += escapeEditorHtml(full);
+    }
+    last = match.index + full.length;
+  }
+  html += escapeEditorHtml(text.slice(last));
+  // Trailing newline keeps <pre> height in sync with textarea.
+  if (!html.endsWith("\n")) html += "\n";
+  return html;
+}
+
 /** Character offset under the pointer, using the textarea's current text. */
 function textareaDropIndex(ta: HTMLTextAreaElement, clientX: number, clientY: number): number {
   const text = ta.value;
@@ -734,6 +784,10 @@ export default function App() {
   const [saving, setSaving] = useState(false);
   const [draftFolder, setDraftFolder] = useState<{ parentPath: string } | null>(null);
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
+  /** Path currently being created / renamed (shows spinner in the file tree). */
+  const [treeBusyPath, setTreeBusyPath] = useState<string | null>(null);
+  /** True while New note → writeFile is in flight (header button spinner). */
+  const [creatingNote, setCreatingNote] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   const [tabMenu, setTabMenu] = useState<TabContextMenuState | null>(null);
   const [confirmState, setConfirmState] = useState<{
@@ -2244,10 +2298,17 @@ export default function App() {
       // Drop a leftover alias (Untitled.md → previously saved note) so the new
       // file keeps this path instead of saving over that note.
       renamedFromRef.current.delete(path);
-      await api.writeFile(path, noteTemplate("Untitled"));
-      await refreshTree();
-      await openFile(path);
-      setViewMode("edit");
+      setCreatingNote(true);
+      setTreeBusyPath(path);
+      try {
+        await api.writeFile(path, noteTemplate("Untitled"));
+        await refreshTree();
+        await openFile(path);
+        setViewMode("edit");
+      } finally {
+        setCreatingNote(false);
+        setTreeBusyPath(null);
+      }
     },
     [openFile, refreshTree],
   );
@@ -2306,6 +2367,7 @@ export default function App() {
       setDraftFolder(null);
       if (!safe) return;
       const path = parent ? `${parent}/${safe}` : safe;
+      setTreeBusyPath(path);
       try {
         await api.mkdir(path);
         setSelectedFolder(path);
@@ -2313,6 +2375,8 @@ export default function App() {
         await refreshTree();
       } catch (err) {
         void showAlert(err instanceof Error ? err.message : String(err));
+      } finally {
+        setTreeBusyPath(null);
       }
     },
     [draftFolder, refreshTree, showAlert],
@@ -2365,8 +2429,10 @@ export default function App() {
       // Keep unsaved draft across rename; server syncs H1 on disk for other notes.
       const pendingDraft =
         isMdFile && activePath === path ? draftRef.current : null;
+      setTreeBusyPath(path);
       try {
         await api.rename(path, to);
+        setTreeBusyPath(to);
         rewriteCachedNotePath(path, to);
         renamedFromRef.current.set(path, to);
         if (activePathRef.current === path || activePathRef.current?.startsWith(path + "/")) {
@@ -2424,6 +2490,8 @@ export default function App() {
       } catch (err) {
         void showAlert(err instanceof Error ? err.message : String(err));
         await refreshTree();
+      } finally {
+        setTreeBusyPath(null);
       }
     },
     [
@@ -4001,9 +4069,11 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  className="icon-btn"
-                  data-tooltip="New note"
-                  aria-label="New note"
+                  className={`icon-btn${creatingNote ? " is-busy" : ""}`}
+                  data-tooltip={creatingNote ? "Creating…" : "New note"}
+                  aria-label={creatingNote ? "Creating note" : "New note"}
+                  aria-busy={creatingNote}
+                  disabled={creatingNote}
                   onClick={() => void createNote()}
                 >
                   <PlusFileIcon />
@@ -4084,6 +4154,7 @@ export default function App() {
                       selectedFolder={selectedFolder}
                       treeFocus={treeFocus}
                       pinnedPaths={pinnedPathSet}
+                      busyPath={treeBusyPath}
                       onOpen={(p) => void openFile(p)}
                       onSelectFolder={selectTreeFolder}
                       onMove={(from, toParent) => void movePath(from, toParent)}
@@ -4122,6 +4193,7 @@ export default function App() {
                       activePath={activePath}
                       selectedFolder={selectedFolder}
                       treeFocus={treeFocus}
+                      busyPath={treeBusyPath}
                       pinnedPaths={pinnedPathSet}
                       hidePinBadge
                       onOpen={(p) => void openFile(p)}
@@ -4154,6 +4226,7 @@ export default function App() {
                 selectedFolder={selectedFolder}
                 treeFocus={treeFocus}
                 pinnedPaths={pinnedPathSet}
+                busyPath={treeBusyPath}
                 onOpen={(p) => void openFile(p)}
                 onSelectFolder={selectTreeFolder}
                 onMove={(from, toParent) => void movePath(from, toParent)}
@@ -4449,27 +4522,41 @@ export default function App() {
                       onDragOver={onEditorDragOver}
                       onDrop={onEditorDrop}
                     >
-                      <textarea
-                        key={activePath}
-                        defaultValue={draft}
-                        onCompositionStart={() => {
-                          editorComposingRef.current = true;
-                        }}
-                        onCompositionEnd={(e) => {
-                          editorComposingRef.current = false;
-                          resizeEditor(e.currentTarget);
-                        }}
-                        onChange={(e) => {
-                          const el = e.target;
-                          setDraft(el.value);
-                          setDirty(el.value !== file.content);
-                          requestAnimationFrame(() => resizeEditor(el));
-                        }}
-                        onPaste={(e) => void onEditorPaste(e)}
-                        onFocus={(e) => resizeEditor(e.target)}
-                        ref={bindEditor}
-                        spellCheck={false}
-                      />
+                      <div className="editor-stack">
+                        <pre
+                          className="editor-highlight"
+                          aria-hidden="true"
+                          dangerouslySetInnerHTML={{ __html: editorHighlightHtml(draft) }}
+                        />
+                        <textarea
+                          key={activePath}
+                          defaultValue={draft}
+                          wrap="off"
+                          onCompositionStart={(e) => {
+                            editorComposingRef.current = true;
+                            e.currentTarget
+                              .closest(".editor-stack")
+                              ?.classList.add("is-composing");
+                          }}
+                          onCompositionEnd={(e) => {
+                            editorComposingRef.current = false;
+                            e.currentTarget
+                              .closest(".editor-stack")
+                              ?.classList.remove("is-composing");
+                            resizeEditor(e.currentTarget);
+                          }}
+                          onChange={(e) => {
+                            const el = e.target;
+                            setDraft(el.value);
+                            setDirty(el.value !== file.content);
+                            requestAnimationFrame(() => resizeEditor(el));
+                          }}
+                          onPaste={(e) => void onEditorPaste(e)}
+                          onFocus={(e) => resizeEditor(e.target)}
+                          ref={bindEditor}
+                          spellCheck={false}
+                        />
+                      </div>
                     </div>
                   ) : (
                     <MarkdownEditor

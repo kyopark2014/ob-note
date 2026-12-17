@@ -346,7 +346,6 @@ const VaultImage = Image.extend({
 function CodeBlockView({ node }: NodeViewProps) {
   const language = attrText(node.attrs.language);
   const mermaid = language === "mermaid";
-  const [sourceOpen, setSourceOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const copyCode = () => {
     void navigator.clipboard?.writeText(node.textContent).then(() => {
@@ -388,19 +387,10 @@ function CodeBlockView({ node }: NodeViewProps) {
           )}
         </button>
       ) : null}
-      <pre className={mermaid && !sourceOpen ? "mermaid-source-collapsed" : undefined}>
+      {/* TipTap still needs the editable source node; keep it visually hidden for mermaid. */}
+      <pre className={mermaid ? "mermaid-source-collapsed" : undefined}>
         <NodeViewContent<"code"> as="code" className={language ? `language-${language}` : undefined} />
       </pre>
-      {mermaid ? (
-        <button
-          type="button"
-          className="mermaid-source-toggle"
-          onMouseDown={(event: MouseEvent) => event.preventDefault()}
-          onClick={() => setSourceOpen((open) => !open)}
-        >
-          {sourceOpen ? "다이어그램" : "원문"}
-        </button>
-      ) : null}
     </NodeViewWrapper>
   );
 }

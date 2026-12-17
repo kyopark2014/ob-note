@@ -87,6 +87,8 @@ type Props = {
   renamingPath?: string | null;
   onRenameConfirm?: (path: string, name: string) => void;
   onRenameCancel?: () => void;
+  /** Note/folder path currently being created or renamed — shows a spinner. */
+  busyPath?: string | null;
   depth?: number;
   forceOpenPaths?: Set<string>;
   pinnedPaths?: Set<string>;
@@ -491,11 +493,13 @@ function TreeRow({
   renamingPath = null,
   onRenameConfirm,
   onRenameCancel,
+  busyPath = null,
   depth = 0,
   forceOpenPaths,
   pinnedPaths,
   hidePinBadge = false,
 }: Props & { node: TreeNode; siblings: TreeNode[] }) {
+  const isBusy = busyPath === node.path;
   const { highlight, setHighlight, dragging, setDragging, clear } = useContext(DropHighlightCtx);
   const suppressClick = useRef(false);
   const nativeDrag = useNativeDragEnabled(!!(onMove || onReorder));
@@ -714,6 +718,9 @@ function TreeRow({
               </span>
             )}
             <span className="tree-name">{node.name}</span>
+            {isBusy ? (
+              <span className="tree-item-spinner" aria-label="Updating" role="status" />
+            ) : null}
           </div>
         )}
         {effectivelyOpen && (
@@ -766,6 +773,7 @@ function TreeRow({
                 renamingPath={renamingPath}
                 onRenameConfirm={onRenameConfirm}
                 onRenameCancel={onRenameCancel}
+                busyPath={busyPath}
                 depth={depth + 1}
                 forceOpenPaths={forceOpenPaths}
                 pinnedPaths={pinnedPaths}
@@ -853,6 +861,9 @@ function TreeRow({
         </span>
       )}
       <span className="tree-name">{displayName}</span>
+      {isBusy ? (
+        <span className="tree-item-spinner" aria-label="Updating" role="status" />
+      ) : null}
     </div>
   );
 }
