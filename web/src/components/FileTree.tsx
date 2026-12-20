@@ -87,7 +87,7 @@ type Props = {
   renamingPath?: string | null;
   onRenameConfirm?: (path: string, name: string) => void;
   onRenameCancel?: () => void;
-  /** Note/folder path currently being created, renamed, duplicated, or deleted — shows a spinner. */
+  /** Note/folder path currently being created, renamed, duplicated, deleted, or opened — shows a spinner. */
   busyPath?: string | null;
   depth?: number;
   forceOpenPaths?: Set<string>;

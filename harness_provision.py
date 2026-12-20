@@ -205,6 +205,11 @@ def get_max_output_tokens(model_id: str = "") -> int:
         return 128000
     if "ergo" in mid:
         return 128000
+    # AWS Bedrock model cards: GPT-6.3 Astra 130K; GPT-6 / 6.2 Astra 128K.
+    if "gpt-6.3-astra" in mid:
+        return 130000
+    if "astra" in mid and "gpt-6" in mid:
+        return 128000
     if "claude-sonnet-5" in mid or "claude-5-sonnet" in mid:
         return 128000
     if "claude-opus-5" in mid or "claude-5-opus" in mid:

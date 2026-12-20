@@ -65,7 +65,7 @@ def search_note(
     and returns source-text excerpts from vault notes.
 
     Call this when the user asks about something stored in their notes graph, or
-    when topical/relational context may live in the knowledge graph rather than
+    when topical/relational context may live in the conversation map rather than
     full-text search alone (Korean: 노트 그래프, 지식 그래프, 예전에 적어둔, 관련 노트).
 
     Args:

@@ -784,7 +784,7 @@ export default function App() {
   const [saving, setSaving] = useState(false);
   const [draftFolder, setDraftFolder] = useState<{ parentPath: string } | null>(null);
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
-  /** Path currently being created / renamed / duplicated / deleted (tree spinner). */
+  /** Path currently busy (create / rename / duplicate / delete / open) — tree spinner. */
   const [treeBusyPath, setTreeBusyPath] = useState<string | null>(null);
   /** True while New note → writeFile is in flight (header button spinner). */
   const [creatingNote, setCreatingNote] = useState(false);
@@ -921,6 +921,8 @@ export default function App() {
   const tabsRef = useRef(tabs);
   /** Bumps on each open so a slower read cannot overwrite a newer tab switch. */
   const openSeqRef = useRef(0);
+  /** Seq of the openFile call that currently owns the tree busy spinner. */
+  const openBusySeqRef = useRef(0);
   /** Tab path already requested while openFile is still reading. */
   const tabNavTargetRef = useRef<string | null>(null);
   const treeRef = useRef(tree);
@@ -1578,14 +1580,27 @@ export default function App() {
       } else {
         // Leave prior file mounted so file.path !== activePath → loading pane.
         setDirty(false);
+        // Same spinner as create/rename while the note body is still loading.
+        setTreeBusyPath(path);
+        openBusySeqRef.current = seq;
       }
+
+      const clearOpenBusy = () => {
+        if (openBusySeqRef.current === seq) setTreeBusyPath(null);
+      };
 
       let payload: FilePayload;
       try {
         payload = await api.readFile(path);
-        if (stale()) return false;
+        if (stale()) {
+          clearOpenBusy();
+          return false;
+        }
       } catch (err) {
-        if (stale()) return false;
+        if (stale()) {
+          clearOpenBusy();
+          return false;
+        }
         const status = (err as { status?: number; detail?: unknown } | null)?.status;
         if (status === 404) {
           const body = (err as { detail?: unknown }).detail;
@@ -1600,7 +1615,10 @@ export default function App() {
                 (inner as { purged?: unknown }).purged,
             );
           await refreshTree();
-          if (stale()) return false;
+          if (stale()) {
+            clearOpenBusy();
+            return false;
+          }
           // Only drop tabs/pins when backend confirmed the note is gone (not a
           // transient S3 download miss while the object still exists remotely).
           if (purged) {
@@ -1621,10 +1639,12 @@ export default function App() {
             );
           }
           if (tabNavTargetRef.current === path) tabNavTargetRef.current = null;
+          clearOpenBusy();
           return false;
         }
         if (tabNavTargetRef.current === path) tabNavTargetRef.current = null;
         void showAlert(err instanceof Error ? err.message : String(err), "Open failed");
+        clearOpenBusy();
         return false;
       }
       const resolvedPath = payload.path || path;
@@ -1675,6 +1695,7 @@ export default function App() {
           },
         ];
       });
+      clearOpenBusy();
       return true;
     },
     [isNarrow, persistNote, pinnedPaths, refreshTree, showAlert, updatePinnedPaths],
