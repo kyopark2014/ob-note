@@ -452,6 +452,53 @@ function findTreeNode(nodes: TreeNode[], path: string): TreeNode | null {
   return null;
 }
 
+function rewriteMovedPath(path: string, fromPath: string, toPath: string): string {
+  if (path === fromPath) return toPath;
+  if (path.startsWith(fromPath + "/")) return toPath + path.slice(fromPath.length);
+  return path;
+}
+
+function rewriteMovedNode(node: TreeNode, fromPath: string, toPath: string): TreeNode {
+  return {
+    ...node,
+    name: rewriteMovedPath(node.path, fromPath, toPath).split("/").pop() || node.name,
+    path: rewriteMovedPath(node.path, fromPath, toPath),
+    children: node.children?.map((child) => rewriteMovedNode(child, fromPath, toPath)),
+  };
+}
+
+/** Optimistic sidebar move so the tree spinner can follow the item to its new folder. */
+function moveTreeNode(nodes: TreeNode[], fromPath: string, toPath: string): TreeNode[] {
+  let moving: TreeNode | null = null;
+  const take = (list: TreeNode[]): TreeNode[] =>
+    list
+      .filter((n) => {
+        if (n.path === fromPath) {
+          moving = n;
+          return false;
+        }
+        return true;
+      })
+      .map((n) => (n.children ? { ...n, children: take(n.children) } : n));
+  const without = take(nodes);
+  if (!moving) return nodes;
+  const moved = rewriteMovedNode(moving, fromPath, toPath);
+  const parent = toPath.includes("/") ? toPath.slice(0, toPath.lastIndexOf("/")) : "";
+  if (!parent) return [...without, moved];
+  let inserted = false;
+  const insert = (list: TreeNode[]): TreeNode[] =>
+    list.map((n) => {
+      if (n.path === parent) {
+        inserted = true;
+        return { ...n, children: [...(n.children || []), moved] };
+      }
+      if (n.children) return { ...n, children: insert(n.children) };
+      return n;
+    });
+  const next = insert(without);
+  return inserted ? next : nodes;
+}
+
 function extFromImageMime(mime: string): string {
   const map: Record<string, string> = {
     "image/png": "png",
@@ -784,7 +831,7 @@ export default function App() {
   const [saving, setSaving] = useState(false);
   const [draftFolder, setDraftFolder] = useState<{ parentPath: string } | null>(null);
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
-  /** Path currently busy (create / rename / duplicate / delete / open) — tree spinner. */
+  /** Path currently busy (create / rename / move / duplicate / delete / open) — tree spinner. */
   const [treeBusyPath, setTreeBusyPath] = useState<string | null>(null);
   /** True while New note → writeFile is in flight (header button spinner). */
   const [creatingNote, setCreatingNote] = useState(false);
@@ -2544,22 +2591,29 @@ export default function App() {
         return;
       }
       let companionQueued = false;
+      setTreeBusyPath(fromPath);
       try {
-        const result = await api.rename(fromPath, to, {
-          copyCompanions: isMarkdownNotePath(fromPath),
-        });
-        companionQueued = result.companion_images === "queued";
-      } catch (err) {
-        // Duplicate drop handlers can race; if source is already gone, treat as done.
-        const status = (err as { status?: number } | null)?.status;
-        if (status === 404) {
-          await refreshTree();
+        try {
+          const result = await api.rename(fromPath, to, {
+            copyCompanions: isMarkdownNotePath(fromPath),
+          });
+          companionQueued = result.companion_images === "queued";
+        } catch (err) {
+          // Duplicate drop handlers can race; if source is already gone, treat as done.
+          const status = (err as { status?: number } | null)?.status;
+          if (status === 404) {
+            await refreshTree();
+            return;
+          }
+          void showAlert(err instanceof Error ? err.message : String(err), "Move failed");
           return;
         }
-        void showAlert(err instanceof Error ? err.message : String(err), "Move failed");
-        return;
-      }
-      try {
+        setTreeBusyPath(to);
+        setTree((prev) => {
+          const next = moveTreeNode(prev, fromPath, to);
+          treeRef.current = next;
+          return next;
+        });
         rewriteCachedNotePath(fromPath, to);
         renamedFromRef.current.set(fromPath, to);
         if (activePathRef.current === fromPath) activePathRef.current = to;
@@ -2626,6 +2680,8 @@ export default function App() {
         }
       } catch (err) {
         void showAlert(err instanceof Error ? err.message : String(err), "Move failed");
+      } finally {
+        setTreeBusyPath(null);
       }
     },
     [activePath, file?.path, pinnedPaths, refreshTree, selectedFolder, showAlert, updatePinnedPaths],
