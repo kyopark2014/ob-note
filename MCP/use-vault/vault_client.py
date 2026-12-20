@@ -11,6 +11,7 @@ Auth order:
 from __future__ import annotations
 
 import base64
+import contextvars
 import hashlib
 import hmac
 import json
@@ -150,35 +151,20 @@ def vault_base_url() -> str:
     return "http://127.0.0.1:8502"
 
 
-# Default vault owner for MCP tools when actor_id is omitted or a nickname.
-# Override with USE_VAULT_DEFAULT_ACTOR_ID (AgentCore env) if needed.
-DEFAULT_ACTOR_ID = (
-    (
-        os.environ.get("USE_VAULT_DEFAULT_ACTOR_ID")
-        or os.environ.get("DEFAULT_ACTOR_ID")
-        or ""
-    ).strip()
-    or "kyopark2014@gmail.com"
-)
-
-
 def resolve_actor_id(actor_id: Optional[str] = None) -> str:
     """Resolve MCP ``actor_id`` to a vault account email.
 
-    - Empty / omitted → ``DEFAULT_ACTOR_ID``
-    - Nickname / non-email (no ``@``) → ``DEFAULT_ACTOR_ID`` (with warning)
-    - Real email → as given
+    The id is bound by the host (never the model). There is no default owner:
+    an empty or non-email value is rejected instead of falling back to a
+    shared account (fail closed).
     """
     value = (actor_id or "").strip()
     if not value:
-        return DEFAULT_ACTOR_ID
+        raise PermissionError("actor_id is required (host-provided vault owner).")
     if "@" not in value:
-        logger.warning(
-            "actor_id %r is not an email; using default %s",
-            value,
-            DEFAULT_ACTOR_ID,
+        raise PermissionError(
+            f"actor_id {value!r} is not a login email; refusing."
         )
-        return DEFAULT_ACTOR_ID
     return value
 
 
@@ -193,7 +179,7 @@ def resolve_user_id(cli_user_id: Optional[str] = None) -> str:
         value = (candidate or "").strip()
         if value:
             return value
-    return DEFAULT_ACTOR_ID
+    raise PermissionError("user id is required; no default vault owner.")
 
 
 def normalize_vault_path(path: str) -> str:
@@ -301,6 +287,37 @@ def _sign_session(user_id: str, key: bytes) -> str:
     return f"{COOKIE_VERSION}.{payload_b64}.{_b64encode(sig)}"
 
 
+# Per-request ``VaultUser`` token minted by agentic-work (Ed25519). The MCP
+# server forwards it untouched; ob-note verifies it with the public key, so
+# neither this process nor the runtime can mint a token for another user.
+CALLER_TOKEN_HEADER = "x-amzn-bedrock-agentcore-runtime-custom-vault-token"
+VAULT_USER_SCHEME = "VaultUser"
+_caller_token: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "vault_caller_token", default=""
+)
+
+
+def set_caller_token(token: Optional[str]) -> None:
+    _caller_token.set((token or "").strip())
+
+
+def set_caller_token_from_headers(headers: Any) -> None:
+    """Remember the forwarded token from MCP request headers (may be absent)."""
+    value = ""
+    try:
+        if headers is not None:
+            value = (headers.get(CALLER_TOKEN_HEADER) or "").strip()
+    except Exception:
+        value = ""
+    _caller_token.set(value)
+
+
+def _legacy_hmac_allowed() -> bool:
+    """Shared-HMAC signing is the legacy path; ``VAULT_LEGACY_HMAC=off`` disables it."""
+    value = (os.environ.get("VAULT_LEGACY_HMAC") or "on").strip().lower()
+    return value not in ("off", "0", "false", "no", "disabled")
+
+
 def _is_loopback(url: str) -> bool:
     host = urllib.parse.urlparse(url).hostname or ""
     return host in {"localhost", "127.0.0.1", "::1"}
@@ -310,14 +327,25 @@ def _auth_headers(user_id: str, *, require_auth: bool = True) -> dict[str, str]:
     headers = {"Accept": "application/json"}
     errors: list[str] = []
 
-    agent_token, agent_errors = _vault_agent_token()
-    errors.extend(agent_errors)
+    caller = _caller_token.get()
+    if caller:
+        headers["Authorization"] = f"{VAULT_USER_SCHEME} {caller}"
+        return headers
+
+    agent_token: Optional[bytes] = None
+    if _legacy_hmac_allowed():
+        agent_token, agent_errors = _vault_agent_token()
+        errors.extend(agent_errors)
+    else:
+        errors.append("no per-user VaultUser token and legacy HMAC disabled")
     if agent_token:
         cred = _sign_vault_agent(user_id, agent_token)
         headers["Authorization"] = f"{VAULT_AGENT_SCHEME} {cred}"
         return headers
 
-    session_key, session_errors = _session_signing_key()
+    session_key, session_errors = (
+        _session_signing_key() if _legacy_hmac_allowed() else (None, [])
+    )
     errors.extend(session_errors)
     if session_key:
         token = _sign_session(user_id, session_key)

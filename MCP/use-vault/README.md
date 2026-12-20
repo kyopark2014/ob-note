@@ -123,9 +123,8 @@ chat.create_agent
 
 ## Tools
 
-모든 도구에 **`actor_id`**(Google 로그인 email)를 넘길 수 있습니다.  
-기본값은 `kyopark2014@gmail.com`이며, 생략하거나 `@` 없는 닉네임(`ksdyb`, `local-dev` 등)이면 서버가 기본값으로 치환합니다.  
-환경변수 `USE_VAULT_DEFAULT_ACTOR_ID`로 오버라이드할 수 있습니다.
+모든 도구는 **`actor_id`**(Google 로그인 email)를 받지만, 호스트(agentic-work 런타임)가 인증된 세션 사용자로 덮어씁니다. 모델이 넘긴 값은 신뢰하지 않습니다.
+기본 owner는 없습니다. `actor_id`가 비어 있거나 `@` 없는 닉네임이면 서버가 `PermissionError`로 거부합니다(fail closed).
 
 | Tool | API | 설명 |
 |------|-----|------|

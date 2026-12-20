@@ -26,8 +26,8 @@ logger = logging.getLogger("use-vault-mcp")
 INSTRUCTIONS = """\
 You manage markdown notes in an ob-note vault (Obsidian-like).
 .md files are the source of truth. Each account has an isolated vault.
-Default actor_id is kyopark2014@gmail.com (tools apply this when omitted or
-when a nickname without @ is passed). Prefer the real Google login email;
+actor_id is bound by the host to the signed-in user. There is no default
+owner: an omitted or non-email actor_id is rejected. Prefer the real Google login email;
 never use a display name, OS username, or local-dev.
 
 Critical rules:
@@ -56,12 +56,24 @@ Critical rules:
    vault-relative image paths only (same folder as the note).
 """
 
+async def _forward_caller_token(ctx, call_next):
+    """Bind the per-request VaultUser token (forwarded header) for this call.
+
+    The token is opaque here: ob-note verifies it. Absent header -> cleared, so
+    one request's token can never leak into the next.
+    """
+    request = getattr(ctx, "request", None)
+    vault.set_caller_token_from_headers(getattr(request, "headers", None))
+    return await call_next(ctx)
+
+
 try:
     mcp = MCPServer(
         name="use-vault",
         instructions=INSTRUCTIONS,
         # Apps: interactive vault viewer. Skills: SEP-2640 skill://my-vaults/...
         extensions=[apps, skills],
+        middleware=[_forward_caller_token],
     )
     logger.info("MCP server initialized successfully (apps + skills extensions)")
 except Exception as e:
@@ -70,7 +82,7 @@ except Exception as e:
 
 
 def _require_actor(actor_id: str = "") -> str:
-    # Empty or nickname (no @) → DEFAULT_ACTOR_ID (kyopark2014@gmail.com).
+    # Host-bound login email; empty / non-email is rejected (no default owner).
     return vault.resolve_actor_id(actor_id)
 
 
@@ -85,11 +97,11 @@ def _err(exc: Exception) -> str:
 
 
 @mcp.tool()
-def vault_health(actor_id: str = vault.DEFAULT_ACTOR_ID) -> str:
+def vault_health(actor_id: str = "") -> str:
     """
     Check ob-note vault API health (GET /api/health).
 
-    actor_id: Google login email (default kyopark2014@gmail.com; nicknames without @ ignored).
+    actor_id: Google login email (bound by the host to the signed-in user).
     return: JSON health payload
     """
     try:
@@ -101,11 +113,11 @@ def vault_health(actor_id: str = vault.DEFAULT_ACTOR_ID) -> str:
 
 
 @mcp.tool()
-def vault_write(path: str, content: str, actor_id: str = vault.DEFAULT_ACTOR_ID) -> str:
+def vault_write(path: str, content: str, actor_id: str = "") -> str:
     """
     Create or overwrite a vault note (PUT /api/files/write).
 
-    actor_id: Google login email (default kyopark2014@gmail.com; nicknames without @ ignored).
+    actor_id: Google login email (bound by the host to the signed-in user).
     path: vault-relative path under a topic folder, e.g. Meeting/Note.md
           (do not write to vault root).
     content: full markdown body. No YAML frontmatter; start with # Title.
@@ -139,14 +151,14 @@ def vault_write(path: str, content: str, actor_id: str = vault.DEFAULT_ACTOR_ID)
 def vault_append(
     path: str,
     content: str,
-    actor_id: str = vault.DEFAULT_ACTOR_ID,
+    actor_id: str = "",
     create: bool = True,
     separator: str = "\n",
 ) -> str:
     """
     Append text to a vault note (POST /api/files/append).
 
-    actor_id: Google login email (default kyopark2014@gmail.com; nicknames without @ ignored).
+    actor_id: Google login email (bound by the host to the signed-in user).
     path: vault-relative path.
     content: text to append.
     create: if true, create the file when missing (default true).
@@ -181,7 +193,7 @@ def vault_str_replace(
     path: str,
     old_string: str,
     new_string: str,
-    actor_id: str = vault.DEFAULT_ACTOR_ID,
+    actor_id: str = "",
     replace_all: bool = False,
 ) -> str:
     """
@@ -190,7 +202,7 @@ def vault_str_replace(
     Prefer this over vault_write when only a section/paragraph changes.
     For end-of-file additions use vault_append instead.
 
-    actor_id: Google login email (default kyopark2014@gmail.com; nicknames without @ ignored).
+    actor_id: Google login email (bound by the host to the signed-in user).
     path: vault-relative path, e.g. Meeting/Note.md
     old_string: exact substring to find (must be unique unless replace_all).
     new_string: replacement text (may be empty to delete the match).
@@ -265,7 +277,7 @@ def vault_str_replace(
 @mcp.tool()
 def vault_upload(
     path: str,
-    actor_id: str = vault.DEFAULT_ACTOR_ID,
+    actor_id: str = "",
     content_base64: str = "",
     source_url: str = "",
     content_type: str = "",
@@ -280,7 +292,7 @@ def vault_upload(
 
     Provide exactly one of ``content_base64`` or ``source_url``.
 
-    actor_id: Google login email (default kyopark2014@gmail.com; nicknames without @ ignored).
+    actor_id: Google login email (bound by the host to the signed-in user).
     path: vault-relative destination under a topic folder,
           e.g. Meeting/diagram.png (not vault root).
     content_base64: raw file bytes encoded as standard base64 (not a data: URL).
@@ -348,11 +360,11 @@ def vault_upload(
 
 
 @mcp.tool()
-def vault_mkdir(path: str, actor_id: str = vault.DEFAULT_ACTOR_ID) -> str:
+def vault_mkdir(path: str, actor_id: str = "") -> str:
     """
     Create a folder in the vault (POST /api/files/mkdir).
 
-    actor_id: Google login email (default kyopark2014@gmail.com; nicknames without @ ignored).
+    actor_id: Google login email (bound by the host to the signed-in user).
     path: vault-relative folder path, e.g. Meeting/projects
     return: JSON mkdir result
     """
@@ -373,11 +385,11 @@ def vault_mkdir(path: str, actor_id: str = vault.DEFAULT_ACTOR_ID) -> str:
 
 
 @mcp.tool()
-def vault_rename(from_path: str, to_path: str, actor_id: str = vault.DEFAULT_ACTOR_ID) -> str:
+def vault_rename(from_path: str, to_path: str, actor_id: str = "") -> str:
     """
     Rename or move a vault file/folder (POST /api/files/rename).
 
-    actor_id: Google login email (default kyopark2014@gmail.com; nicknames without @ ignored).
+    actor_id: Google login email (bound by the host to the signed-in user).
     from_path: current vault-relative path.
     to_path: destination vault-relative path.
     return: JSON rename result
@@ -400,11 +412,11 @@ def vault_rename(from_path: str, to_path: str, actor_id: str = vault.DEFAULT_ACT
 
 
 @mcp.tool()
-def vault_delete(path: str, actor_id: str = vault.DEFAULT_ACTOR_ID) -> str:
+def vault_delete(path: str, actor_id: str = "") -> str:
     """
     Delete a vault file or folder (POST /api/files/delete).
 
-    actor_id: Google login email (default kyopark2014@gmail.com; nicknames without @ ignored).
+    actor_id: Google login email (bound by the host to the signed-in user).
     path: vault-relative path to delete.
     return: JSON delete result
     """
@@ -425,11 +437,11 @@ def vault_delete(path: str, actor_id: str = vault.DEFAULT_ACTOR_ID) -> str:
 
 
 @mcp.tool()
-def vault_rebuild(actor_id: str = vault.DEFAULT_ACTOR_ID) -> str:
+def vault_rebuild(actor_id: str = "") -> str:
     """
     Rebuild the vault wiki-link graph index (POST /api/graph/rebuild).
 
-    actor_id: Google login email (default kyopark2014@gmail.com; nicknames without @ ignored).
+    actor_id: Google login email (bound by the host to the signed-in user).
     return: JSON rebuild / sync status
     """
     try:

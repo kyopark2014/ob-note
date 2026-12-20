@@ -11,9 +11,7 @@ standalone **ob-note** vault의 마크다운 노트 규칙과 워크플로입니
 계정(`actor_id` / email)마다 vault가 `{userId}/vault/…`로 분리됩니다.  
 노트 경로는 항상 **그 계정 vault 기준 상대경로**입니다 (예: `Meeting/Note.md` — path에 email을 넣지 마세요).
 
-**기본 `actor_id`**: MCP 도구는 `kyopark2014@gmail.com`을 기본값으로 씁니다.  
-생략하거나 `ksdyb`·`local-dev`처럼 `@` 없는 닉네임을 넣으면 서버가 이 기본값으로 바꿉니다.  
-다른 계정이 필요할 때만 실제 Google email을 넘기세요.  
+**`actor_id`**: 호스트가 로그인한 사용자의 email로 자동 지정합니다. 기본 owner는 없으며, 비어 있거나 `@` 없는 닉네임이면 서버가 거부합니다.  
 (`e2npark@gmail.com`, gateway 토큰 이메일, `local-dev`로 고르지 마세요.)
 
 - **MCP 클라이언트**(agentic-work 등): 아래 MCP Tools를 사용하세요.
@@ -45,8 +43,7 @@ standalone **ob-note** vault의 마크다운 노트 규칙과 워크플로입니
 | `vault_delete` | 파일·폴더 삭제 |
 | `vault_rebuild` | 검색/그래프 인덱스 재생성 |
 
-`actor_id`는 생략 가능합니다(기본 `kyopark2014@gmail.com`).  
-다른 계정이면 `actor_id="<email>"`을 넘기세요. 닉네임·OS 사용자명은 쓰지 마세요.
+`actor_id`는 호스트가 로그인 email로 덮어씁니다. 닉네임·OS 사용자명은 쓰지 마세요.
 
 ## Critical Rules
 
@@ -219,8 +216,7 @@ vault_upload(
 
 ### 빈 tree / File not found
 
-`actor_id`가 실제 Google email인지 확인하세요. 기본은 `kyopark2014@gmail.com`입니다.  
-닉네임은 MCP가 기본 email로 치환합니다. 노트는 `vault/{email}/…` 아래에만 있습니다.
+`actor_id`가 실제 Google email인지 확인하세요. 닉네임은 MCP가 거부합니다. 노트는 `vault/{email}/…` 아래에만 있습니다.
 
 ### 도구 오류 / auth
 

@@ -20,7 +20,7 @@ from botocore.exceptions import ClientError
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from application import session_cookie, utils, vault_agent_auth
+from application import session_cookie, utils, vault_agent_auth, vault_user_token
 
 logger = logging.getLogger("routes_auth")
 
@@ -312,13 +312,27 @@ def _token_from_request(request: Request) -> str | None:
     return header or None
 
 
+def _shared_hmac_user_auth_enabled() -> bool:
+    """Whether the shared ``VaultAgent`` HMAC may still identify a user.
+
+    Rollout switch: ``on`` (default, legacy) accepts it; ``off`` rejects it so
+    only per-user ``VaultUser`` tokens (Ed25519, minted by agentic-work) work.
+    """
+    value = (os.environ.get("VAULT_AGENT_HMAC_USER_AUTH") or "on").strip().lower()
+    return value not in ("off", "0", "false", "no", "disabled")
+
+
 def _resolve_user_id(request: Request) -> str | None:
     user_id = session_cookie.verify_session(_token_from_request(request))
     if user_id:
         return user_id
-    return vault_agent_auth.verify_vault_agent_authorization(
-        request.headers.get("authorization")
-    )
+    authorization = request.headers.get("authorization")
+    user_id = vault_user_token.verify_authorization(authorization)
+    if user_id:
+        return user_id
+    if not _shared_hmac_user_auth_enabled():
+        return None
+    return vault_agent_auth.verify_vault_agent_authorization(authorization)
 
 
 def _ensure_user_on_login(user_id: str) -> None:

@@ -13,6 +13,7 @@ import sys
 from typing import Dict, Literal, Optional
 
 import search_note as search_note_lib
+import vault_client as vault
 from mcp.server.mcpserver import MCPServer
 
 logging.basicConfig(
@@ -39,10 +40,22 @@ Critical rules:
 4. If the graph is missing, tell the user to run Graph → Sync in OB Note first.
 """
 
+async def _forward_caller_token(ctx, call_next):
+    """Bind the per-request VaultUser token (forwarded header) for this call.
+
+    The token is opaque here: ob-note verifies it. Absent header -> cleared, so
+    one request's token can never leak into the next.
+    """
+    request = getattr(ctx, "request", None)
+    vault.set_caller_token_from_headers(getattr(request, "headers", None))
+    return await call_next(ctx)
+
+
 try:
     mcp = MCPServer(
         name="search-note",
         instructions=INSTRUCTIONS,
+        middleware=[_forward_caller_token],
     )
     logger.info("MCP server initialized successfully")
 except Exception as e:
