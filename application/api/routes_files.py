@@ -1688,12 +1688,33 @@ def sync_from_remote(request: Request) -> dict:
     return vault_sync.start_sync_job(force_download=False)
 
 
+# ``.vault/{name}.json`` holds server-managed state (share registry, sync queue,
+# sync status, graph config, ...). Letting a client write or read any of it
+# through a generic route let one user forge ``shares.json`` entries (including
+# another user's ``user_id``) and tamper with the pending S3 queue. No client
+# uses these routes, so only the names listed here are reachable; add a name
+# deliberately when a feature really needs it.
+_CLIENT_SETTINGS_ALLOWLIST: frozenset[str] = frozenset()
+
+
+def _client_settings_file(name: str) -> str:
+    """Return the safe ``<name>.json`` for an allow-listed client setting."""
+    base = (name or "").strip()
+    if base.lower().endswith(".json"):
+        base = base[:-5]
+    if (
+        not base
+        or base not in _CLIENT_SETTINGS_ALLOWLIST
+        or not all(c.isalnum() or c in "-_" for c in base)
+    ):
+        raise HTTPException(status_code=404, detail="Unknown setting")
+    return f"{base}.json"
+
+
 @router.get("/settings/{name}")
 def get_settings(request: Request, name: str) -> Any:
     require_user_id(request)
-    safe = name.replace("..", "").replace("/", "")
-    if not safe.endswith(".json"):
-        safe += ".json"
+    safe = _client_settings_file(name)
     path = vault_backend.settings_dir() / safe
     if not path.is_file():
         return {}
@@ -1707,10 +1728,7 @@ def put_settings(request: Request, name: str, body: dict) -> dict:
     require_user_id(request)
     import json
 
-    safe = name.replace("..", "").replace("/", "")
-    if not safe.endswith(".json"):
-        safe += ".json"
-    # workspace is ephemeral; app.json is allowed
+    safe = _client_settings_file(name)
     path = vault_backend.settings_dir() / safe
     path.write_text(json.dumps(body, ensure_ascii=False, indent=2), encoding="utf-8")
     return {"ok": True, "path": f".vault/{safe}"}

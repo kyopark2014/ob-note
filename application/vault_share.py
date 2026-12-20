@@ -281,7 +281,10 @@ def _share_title_for_path(path: str, share_type: str) -> str:
 
 
 def _index_upsert(token: str, entry: dict[str, Any]) -> None:
-    user_id = entry.get("user_id") or vault_backend.current_user_id()
+    # The public index maps token -> owner. The owner is always the signed-in
+    # user publishing the share; an ``entry`` read back from a per-user registry
+    # file must never decide whose vault a public link opens.
+    user_id = vault_backend.current_user_id()
     if not user_id:
         return
     index = _load_index()
@@ -373,10 +376,12 @@ def get_share(token: str, *, refresh: bool = True) -> Optional[dict[str, Any]]:
             data = _load()
             local = (data.get("shares") or {}).get(token)
             if isinstance(local, dict):
+                # The registry is per-user storage: the owner is the current
+                # user no matter what the entry says (never trust a stored uid).
                 return {
                     "token": token,
-                    "user_id": vault_backend.current_user_id(),
                     **local,
+                    "user_id": vault_backend.current_user_id(),
                 }
     return None
 
@@ -420,8 +425,8 @@ def create_or_get_share(path: str) -> dict[str, Any]:
 
     existing = find_share_by_path(cleaned)
     if existing:
-        if "user_id" not in existing:
-            existing = {**existing, "user_id": user_id}
+        # Owner is the session user, never a value read back from the registry.
+        existing = {**existing, "user_id": user_id}
         if share_entry_type(existing) != share_type:
             existing = {**existing, "type": share_type, "title": title}
         with _lock:
@@ -441,7 +446,7 @@ def create_or_get_share(path: str) -> dict[str, Any]:
         data = _load()
         for tok, ent in (data.get("shares") or {}).items():
             if isinstance(ent, dict) and ent.get("path") == cleaned:
-                out = {"token": tok, "user_id": user_id, **ent}
+                out = {"token": tok, **ent, "user_id": user_id}
                 if "type" not in out:
                     out["type"] = share_type
                 pull_shares_index()
