@@ -66,13 +66,78 @@ def _posix_join(parent: str, rel: str) -> str:
 
 
 _lock = threading.RLock()
-_index: dict[str, "NoteMeta"] = {}
-_name_map: dict[str, str] = {}  # normalized name/alias -> relative path
-_built = False
-# DynamoDB mode: remember which version of each note is indexed so a rebuild only
-# re-reads notes that changed, and keep bodies for full-text search.
-_versions: dict[str, int] = {}
-_texts: dict[str, str] = {}
+
+
+class _UserState:
+    """One signed-in user's index. Never shared between users."""
+
+    __slots__ = ("index", "name_map", "built", "versions", "texts")
+
+    def __init__(self) -> None:
+        self.index: dict[str, "NoteMeta"] = {}
+        self.name_map: dict[str, str] = {}  # normalized name/alias -> relative path
+        self.built = False
+        # DynamoDB mode: remember which version of each note is indexed so a
+        # rebuild only re-reads notes that changed, and keep bodies for search.
+        self.versions: dict[str, int] = {}
+        self.texts: dict[str, str] = {}
+
+
+# The index used to be one process-wide dict, so every tenant on the shared
+# ECS task saw (and rebuilt) the same notes. State is now keyed by the current
+# vault user; the module-level names below resolve to that user's state, so
+# call sites are unchanged and a request can only ever reach its own notes.
+_states: dict[str, _UserState] = {}
+
+
+def _state() -> _UserState:
+    uid = vault_backend.current_user_id()
+    if not uid:
+        # Fail closed: no user -> an empty, throw-away state (never shared).
+        return _UserState()
+    key = vault_backend.user_segment(uid)
+    with _lock:
+        st = _states.get(key)
+        if st is None:
+            st = _states[key] = _UserState()
+        return st
+
+
+class _Attr:
+    """Module attribute that always reads/writes the current user's state."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __getattr__(self, item):
+        return getattr(getattr(_state(), self.name), item)
+
+    def __getitem__(self, key):
+        return getattr(_state(), self.name)[key]
+
+    def __setitem__(self, key, value):
+        getattr(_state(), self.name)[key] = value
+
+    def __delitem__(self, key):
+        del getattr(_state(), self.name)[key]
+
+    def __contains__(self, key):
+        return key in getattr(_state(), self.name)
+
+    def __iter__(self):
+        return iter(getattr(_state(), self.name))
+
+    def __len__(self):
+        return len(getattr(_state(), self.name))
+
+    def __bool__(self):
+        return bool(getattr(_state(), self.name))
+
+
+_index = _Attr("index")
+_name_map = _Attr("name_map")
+_versions = _Attr("versions")
+_texts = _Attr("texts")
 
 
 @dataclass
@@ -307,7 +372,6 @@ def _rebuild_from_dynamodb() -> None:
 
 
 def rebuild_index() -> dict[str, Any]:
-    global _built
     root = vault_backend.vault_root()
     with _lock:
         if note_store.enabled():
@@ -325,7 +389,7 @@ def rebuild_index() -> dict[str, Any]:
                     _register_names(meta)
                 except Exception:
                     logger.exception("Failed to index %s", rel)
-        _built = True
+        _state().built = True
         graph = build_graph_payload()
         cache = vault_backend.cache_dir()
         (cache / "index.json").write_text(
@@ -348,15 +412,13 @@ def rebuild_index() -> dict[str, Any]:
 
 
 def ensure_index() -> None:
-    global _built
     with _lock:
-        if _built and _index:
+        if _state().built and _index:
             return
     rebuild_index()
 
 
 def update_note(rel: str) -> None:
-    global _built
     if note_store.enabled():
         text = note_store.read_text(rel) if rel.lower().endswith((".md", ".markdown")) else None
         item = note_store.get(rel) if text is not None else None
@@ -373,7 +435,7 @@ def update_note(rel: str) -> None:
                 _index.pop(rel, None)
                 _texts.pop(rel, None)
                 _versions.pop(rel, None)
-            _built = True
+            _state().built = True
         return
     root = vault_backend.vault_root()
     path = root / rel
@@ -388,7 +450,7 @@ def update_note(rel: str) -> None:
             _register_names(meta)
         else:
             _index.pop(rel, None)
-        _built = True
+        _state().built = True
     # Keep SQLite registry in sync on create/save (outside index lock).
     if path.is_file() and path.suffix.lower() in {".md", ".markdown"}:
         try:

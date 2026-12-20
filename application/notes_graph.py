@@ -53,15 +53,71 @@ GRAPH_PATTERNS = ("pattern1", "pattern2", "pattern3")
 DEFAULT_PATTERN = "pattern1"
 
 _lock = threading.Lock()
-_state: dict[str, Any] = {
-    "status": "idle",
-    "error": None,
-    "message": None,
-    "last_success_at": None,
-    "started_at": None,
-    "finished_at": None,
-    "progress": None,
-}
+
+
+def _fresh_state() -> dict[str, Any]:
+    return {
+        "status": "idle",
+        "error": None,
+        "message": None,
+        "last_success_at": None,
+        "started_at": None,
+        "finished_at": None,
+        "progress": None,
+    }
+
+
+# Sync job state used to be one process-wide dict, so one tenant's progress,
+# error text (note paths) and "busy" flag were visible to, and blocked, every
+# other tenant. It is now keyed by the current vault user.
+_states: dict[str, dict[str, Any]] = {}
+_loaded_users: set[str] = set()
+
+
+def _user_key() -> str:
+    uid = vault_backend.current_user_id()
+    if not uid:
+        raise RuntimeError("vault user_id is required for notes graph state")
+    return vault_backend.user_segment(uid)
+
+
+_states_guard = threading.Lock()
+
+
+class _StateProxy:
+    """``_state[...]`` resolves to the current user's job state."""
+
+    def _d(self) -> dict[str, Any]:
+        key = _user_key()
+        with _states_guard:
+            return _states.setdefault(key, _fresh_state())
+
+    def __getitem__(self, k):
+        return self._d()[k]
+
+    def __setitem__(self, k, v):
+        self._d()[k] = v
+
+    def get(self, k, default=None):
+        return self._d().get(k, default)
+
+    def __iter__(self):
+        return iter(self._d())
+
+    def __len__(self):
+        return len(self._d())
+
+    def items(self):
+        return self._d().items()
+
+    def keys(self):
+        return self._d().keys()
+
+    def __contains__(self, k):
+        return k in self._d()
+
+
+_state = _StateProxy()
 
 
 def _now_iso() -> str:
@@ -199,7 +255,7 @@ def _persist_state() -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + ".tmp")
         tmp.write_text(
-            json.dumps(_state, ensure_ascii=False, indent=2) + "\n",
+            json.dumps(dict(_state.items()), ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
         os.replace(tmp, path)
@@ -235,25 +291,25 @@ def _load_persisted_state() -> None:
             _state["message"] = "Notes sync interrupted (server restart)."
 
 
-_state_loaded = False
-
-
 def _ensure_state_loaded() -> None:
-    global _state_loaded
-    if _state_loaded:
+    try:
+        key = _user_key()
+    except RuntimeError:
+        # No vault user bound yet (import / health check).
+        return
+    if key in _loaded_users:
         return
     try:
         _load_persisted_state()
     except RuntimeError:
-        # No vault user bound yet (import / health check).
         return
-    _state_loaded = True
+    _loaded_users.add(key)
 
 
 def get_job_status() -> dict[str, Any]:
     _ensure_state_loaded()
     with _lock:
-        return dict(_state)
+        return dict(_state.items())
 
 
 def graph_json_exists() -> bool:
@@ -614,7 +670,7 @@ def _run_sync(*, full: bool) -> None:
 def ensure_sync(*, full: bool = False) -> dict[str, Any]:
     with _lock:
         if _state.get("status") in ("queued", "running"):
-            return dict(_state)
+            return dict(_state.items())
         _state["status"] = "queued"
         _state["error"] = None
         _state["message"] = (
