@@ -32,7 +32,9 @@ class ShareBody(BaseModel):
     path: str = Field(..., min_length=1, max_length=1024)
 
 
-def _share_asset_rel(note_path: str, rel: str) -> str:
+def _share_asset_rel(
+    note_path: str, rel: str, *, allow_basename_fallback: bool = True
+) -> str:
     cleaned = unquote((rel or "").replace("\\", "/")).strip()
     if (
         not cleaned
@@ -55,8 +57,12 @@ def _share_asset_rel(note_path: str, rel: str) -> str:
         raise HTTPException(status_code=400, detail=str(e)) from e
     if target.is_file():
         return joined
-    # Obsidian-style basename fallback on local vault
-    found = vault_backend.find_vault_file(cleaned)
+    # Obsidian-style basename fallback on local vault. Disabled for public
+    # shares: it searches the WHOLE vault, so a share link could read any file
+    # that merely shares a name with the requested asset.
+    found = (
+        vault_backend.find_vault_file(cleaned) if allow_basename_fallback else None
+    )
     if found is not None:
         root = vault_backend.vault_root()
         try:
@@ -65,6 +71,14 @@ def _share_asset_rel(note_path: str, rel: str) -> str:
             return joined
     # Fall through — S3 lookup may still succeed for the joined path
     return joined
+
+
+def _require_share_media(rel_or_path: str) -> None:
+    """Public share assets are media only (never notes, JSON, DBs, ...)."""
+    from application import preview_sign
+
+    if Path(rel_or_path or "").suffix.lower() not in preview_sign.MEDIA_SUFFIXES:
+        raise HTTPException(status_code=404, detail="Asset not found")
 
 
 def _html_response(page: str) -> HTMLResponse:
@@ -390,7 +404,7 @@ def preview_raw_asset(u: str, doc: str, path: str, exp: int, sig: str):
         "X-Content-Type-Options": "nosniff",
     }
     with vault_backend.user_scope(u):
-        rel = _share_asset_rel(doc, path)
+        rel = _share_asset_rel(doc, path, allow_basename_fallback=False)
         if Path(rel).suffix.lower() not in preview_sign.MEDIA_SUFFIXES:
             raise HTTPException(status_code=404, detail="Asset not found")
         try:
@@ -428,9 +442,12 @@ def share_raw_asset(
         raise HTTPException(status_code=404, detail="Share not found")
     share_path = entry.get("path") or ""
     share_type = vault_share.share_entry_type(entry)
+    # Media only, decided on the requested name before touching the vault.
+    _require_share_media(unquote(path or ""))
     headers = {
         "Cache-Control": "private, no-store, no-cache, must-revalidate, max-age=0",
         "Pragma": "no-cache",
+        "X-Content-Type-Options": "nosniff",
     }
     with vault_backend.user_scope(owner):
         if share_type == "file":
@@ -459,7 +476,8 @@ def share_raw_asset(
                 note_path = doc_path
             else:
                 note_path = share_path
-        rel = _share_asset_rel(note_path, path)
+        rel = _share_asset_rel(note_path, path, allow_basename_fallback=False)
+        _require_share_media(rel)
         if share_type == "folder":
             # Assets must stay under the note's directory; for out-of-folder
             # one-hop notes that is the linked note's folder, not the share root.
