@@ -28,7 +28,7 @@ def sanitize_user_path_segment(user_id: str | None) -> str | None:
 
     Login email is preserved (``a@b.com`` → ``a@b.com``) for DynamoDB ``USER#``
     and local ``data/{user}/…``. S3 object keys use
-    :func:`s3_storage_user_segment` instead (local-part only).
+    :func:`s3_storage_user_segment` (same, lowercased).
     """
     if not user_id:
         return None
@@ -48,19 +48,15 @@ def sanitize_user_path_segment(user_id: str | None) -> str | None:
 
 
 def s3_storage_user_segment(user_id: str | None) -> str | None:
-    """S3 key prefix segment: email local-part only (``user@domain`` → ``user``).
+    """S3 key prefix segment: the full login id, lowercased.
 
-    DynamoDB / local cache keep the full sanitized email via
-    :func:`sanitize_user_path_segment`. S3 prefixes drop ``@`` so paths stay
-    compatible with Managed KB filters and are easier to browse.
+    ``a@x.com`` and ``a@y.com`` must never share storage, so the email domain is
+    kept (the old local-part-only rule let same-local-part accounts read and
+    overwrite each other's vault). Must match agentic-work
+    ``sanitize_user_path_segment`` and the meeting-log Lambda.
     """
     segment = sanitize_user_path_segment(user_id)
-    if not segment:
-        return None
-    if "@" in segment:
-        local = segment.split("@", 1)[0].strip()
-        return sanitize_user_path_segment(local) or local or None
-    return segment
+    return segment.lower() if segment else None
 
 
 def load_config() -> dict[str, Any]:

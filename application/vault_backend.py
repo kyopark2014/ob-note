@@ -5,7 +5,7 @@ Local working copy: ``data/{user}/vault/``. Opt-in S3 sync with VAULT_S3_ENABLE=
 Per-user isolation:
   local working copy: data/{email}/vault/
   DynamoDB:           USER#{email}
-  S3 notes:           {email-local-part}/vault/…
+  S3 notes:           {email}/vault/…
   public share index: data/vault/_public/  and  s3 vault/_public/
 """
 
@@ -81,7 +81,7 @@ def user_segment(user_id: Optional[str] = None) -> str:
 
 
 def s3_user_segment(user_id: Optional[str] = None) -> str:
-    """Sanitize email/user id for S3 object prefixes (local-part only)."""
+    """Sanitize email/user id for S3 object prefixes (full lowercased email)."""
     uid = user_id if user_id is not None else current_user_id()
     segment = utils.s3_storage_user_segment(uid)
     if not segment:
@@ -165,7 +165,7 @@ def s3_bucket_and_region() -> tuple[Optional[str], str]:
 
 
 def s3_prefix(user_id: Optional[str] = None) -> str:
-    """Per-user S3 prefix: ``{local-part}/vault/`` (email domain stripped)."""
+    """Per-user S3 prefix: ``{email}/vault/`` (full lowercased login id)."""
     return f"{s3_user_segment(user_id)}/{S3_USER_VAULT_DIR}/"
 
 

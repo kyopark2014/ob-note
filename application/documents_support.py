@@ -625,7 +625,7 @@ def _session_upload_content_type(file_name: str) -> str:
 
 
 def documents_projects_s3_key(file_name: str, user_id: str | None = None) -> str:
-    """Build ``{local-part}/documents/projects/{file}`` staging key."""
+    """Build ``{email}/documents/projects/{file}`` staging key."""
     segment = s3_storage_user_segment(user_id) or "default"
     safe_name = nfc_filename(file_name, default="upload.bin")
     return f"{segment}/documents/projects/{safe_name}"

@@ -40,7 +40,7 @@ def _user_segment(user_id: Optional[str] = None) -> str:
 
 
 def _s3_user_segment(user_id: Optional[str] = None) -> str:
-    """S3 Files mount segment (email local-part)."""
+    """S3 Files mount segment (full lowercased email)."""
     return vault_backend.s3_user_segment(user_id)
 
 

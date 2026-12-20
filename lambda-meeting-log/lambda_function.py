@@ -145,12 +145,8 @@ def _sanitize_user_segment(user_id: str) -> str:
 
 
 def _s3_storage_user_segment(user_id: str) -> str:
-    """S3 prefix segment (email local-part). Matches ob-note ``s3_storage_user_segment``."""
-    segment = _sanitize_user_segment(user_id)
-    if "@" in segment:
-        local = segment.split("@", 1)[0].strip()
-        return _sanitize_user_segment(local) if local else segment
-    return segment
+    """S3 prefix segment: full login id, lowercased. Matches ob-note ``s3_storage_user_segment``."""
+    return _sanitize_user_segment(user_id).lower()
 
 
 def _user_tag(user_id: str) -> str:

@@ -10,7 +10,7 @@ pending flush)이 끼어들면 파일이 덮어써지거나 사라지고, 트리
 | 역할 | 저장소 |
 |---|---|
 | 모든 노트 작업의 기준(read / write / list / search / rename / delete) | **DynamoDB** |
-| 노트·첨부의 원본 보관, 다운로드, 압축(zip) | **S3** (`{email-local-part}/vault/…`, DynamoDB에서 파생) |
+| 노트·첨부의 원본 보관, 다운로드, 압축(zip) | **S3** (`{email}/vault/…`, DynamoDB에서 파생) |
 | 디스크 소비자(그래프, 압축, 공유 렌더)용 임시 사본 | 로컬 working copy (**읽기용 캐시**, 언제든 재생성 가능) |
 
 데이터 흐름은 **한 방향**입니다: `API → DynamoDB → (S3, 로컬 캐시)`.

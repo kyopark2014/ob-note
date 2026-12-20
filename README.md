@@ -9,7 +9,7 @@ Obsidian형 **Local-first Plain Text** vault 웹 앱입니다.
 |---|---|
 | 접속 경로 | `https://vault.my-agentic-ai.click` |
 | React 앱 | [`web/`](web/) (`base: /`) |
-| Vault (markdown) | **DynamoDB** `ob-note` (기준, `USER#{email}`) → S3 `{local-part}/vault/` (원본 미러) · 로컬 `data/{email}/vault/` (캐시) |
+| Vault (markdown) | **DynamoDB** `ob-note` (기준, `USER#{email}`) → S3 `{email}/vault/` (원본 미러) · 로컬 `data/{email}/vault/` (캐시) |
 | App-data (DB) | S3 Files `/` → ECS `/mnt/app-data` |
 | 로컬 working copy | `data/{userId}/vault/` |
 | 설정 폴더 | `{user}/.vault/` (`.obsidian` 대체) |
@@ -40,7 +40,7 @@ CloudFront-for-ob-note
   DynamoDB 항목 자체가 durable outbox라서 ECS task가 교체돼도 다음 task가 이어서 반영합니다.
   삭제·이름변경은 같은 트랜잭션에 S3 tombstone을 남겨 S3 원본도 반드시 지워집니다.
 - **큰 파일·이미지·영상**: DynamoDB 항목 한도(400KB) 때문에 본문은 S3에 두고 메타만 DynamoDB에 둡니다.
-- **계정 분리**: Google `userId`(email)로 DynamoDB `USER#{email}`·로컬 `data/{email}/`를 나누고, **S3 object prefix만 이메일 local-part**(`kyopark2014/vault/…`)를 사용
+- **계정 분리**: Google `userId`(email)로 DynamoDB `USER#{email}`·로컬 `data/{email}/`를 나누고, **S3 object prefix도 전체 이메일(소문자)**(`kyopark2014@gmail.com/vault/…`)을 사용합니다. local-part만 쓰면 `a@x.com`과 `a@y.com`이 같은 vault를 공유하게 됩니다
 - **압축/다운로드**: 시작 전에 S3 반영을 끝내고 로컬 사본을 완성한 뒤 진행하므로 zip은 S3 원본과 같습니다.
 - **설정 파일** `.vault/*.json`(공유 목록, 폴더 정렬 등)은 노트가 아니라서 기존처럼 S3 객체로 두고,
   새 task 시작 시 없는 것만 한 번 복원합니다.
