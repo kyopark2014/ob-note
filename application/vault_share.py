@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import quote
 
-from application import vault_backend
+from application import note_store, vault_backend
 
 _lock = threading.Lock()
 _TOKEN_RE = re.compile(r"^[a-zA-Z0-9_-]{16,64}$")
@@ -59,6 +59,15 @@ def is_shareable_file_path(path: str) -> bool:
     return Path(cleaned).suffix.lower() in SHAREABLE_FILE_EXTENSIONS
 
 
+def _ddb() -> bool:
+    """DynamoDB holds the registry and the public index (server-owned state).
+
+    Files under ``.vault/`` are reachable by users and by agent code running in
+    the shared sandbox, so in DynamoDB mode nothing about shares lives there.
+    """
+    return note_store.enabled()
+
+
 def _shares_path() -> Path:
     return vault_backend.settings_dir() / "shares.json"
 
@@ -85,6 +94,8 @@ def _s3_index_location() -> Optional[tuple[str, str, str]]:
 
 
 def _publish_shares_to_s3(path: Path) -> None:
+    if _ddb():
+        return
     loc = _s3_shares_location()
     if not loc:
         return
@@ -96,6 +107,8 @@ def _publish_shares_to_s3(path: Path) -> None:
 
 
 def _publish_index_to_s3(path: Path) -> None:
+    if _ddb():
+        return
     loc = _s3_index_location()
     if not loc:
         return
@@ -108,6 +121,8 @@ def _publish_index_to_s3(path: Path) -> None:
 
 def pull_shares_registry() -> bool:
     """Refresh local shares.json from S3 so deletes propagate to CloudFront/ECS."""
+    if _ddb():
+        return False
     loc = _s3_shares_location()
     if not loc:
         return False
@@ -136,6 +151,8 @@ def pull_shares_registry() -> bool:
 
 def pull_shares_index() -> bool:
     """Refresh global token→user index from S3."""
+    if _ddb():
+        return False
     loc = _s3_index_location()
     if not loc:
         return False
@@ -157,6 +174,13 @@ def pull_shares_index() -> bool:
 
 
 def _load() -> dict[str, Any]:
+    if _ddb():
+        data = note_store.get_shares_registry()
+        shares = data.get("shares")
+        if not isinstance(shares, dict):
+            data["shares"] = {}
+        data.setdefault("permission", DEFAULT_SHARE_PERMISSION)
+        return data
     path = _shares_path()
     if not path.is_file():
         return {"shares": {}, "permission": DEFAULT_SHARE_PERMISSION}
@@ -231,6 +255,9 @@ def _load_index() -> dict[str, Any]:
 
 
 def _save(data: dict[str, Any]) -> None:
+    if _ddb():
+        note_store.put_shares_registry(data)
+        return
     path = _shares_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
@@ -287,7 +314,6 @@ def _index_upsert(token: str, entry: dict[str, Any]) -> None:
     user_id = vault_backend.current_user_id()
     if not user_id:
         return
-    index = _load_index()
     payload: dict[str, Any] = {
         "user_id": user_id,
         "path": entry.get("path"),
@@ -297,12 +323,24 @@ def _index_upsert(token: str, entry: dict[str, Any]) -> None:
     st = share_entry_type(entry)
     if st in {"folder", "file"}:
         payload["type"] = st
+    if _ddb():
+        note_store.put_share_index_entry(token, payload)
+        return
+    index = _load_index()
     index.setdefault("shares", {})[token] = payload
     _save_index(index)
 
 
 def _index_remove(tokens: list[str]) -> None:
     if not tokens:
+        return
+    if _ddb():
+        owner = vault_backend.current_user_id()
+        for tok in tokens:
+            # Only the owner may unpublish a token.
+            existing = note_store.get_share_index_entry(tok)
+            if existing is None or existing.get("user_id") == owner:
+                note_store.delete_share_index_entry(tok)
         return
     index = _load_index()
     shares = index.get("shares") or {}
@@ -317,6 +355,26 @@ def _index_remove(tokens: list[str]) -> None:
 
 def _index_update_paths(from_path: str, to_path: str, user_id: Optional[str]) -> None:
     if not user_id:
+        return
+    if _ddb():
+        # The registry (already rewritten) is the source: republish this
+        # user's tokens whose path changed.
+        for tok, ent in (_load().get("shares") or {}).items():
+            if isinstance(ent, dict):
+                note_store.put_share_index_entry(
+                    tok,
+                    {
+                        "user_id": user_id,
+                        "path": ent.get("path"),
+                        "title": ent.get("title"),
+                        "created_at": ent.get("created_at"),
+                        **(
+                            {"type": share_entry_type(ent)}
+                            if share_entry_type(ent) in {"folder", "file"}
+                            else {}
+                        ),
+                    },
+                )
         return
     index = _load_index()
     shares = index.get("shares") or {}
@@ -362,6 +420,19 @@ def find_share_by_path(path: str) -> Optional[dict[str, Any]]:
 def get_share(token: str, *, refresh: bool = True) -> Optional[dict[str, Any]]:
     """Resolve a share token via the global index (public) or user registry."""
     if not is_valid_token(token):
+        return None
+    if _ddb():
+        entry = note_store.get_share_index_entry(token)
+        if isinstance(entry, dict) and entry.get("user_id") and entry.get("path"):
+            return {"token": token, **entry}
+        if vault_backend.current_user_id():
+            local = (_load().get("shares") or {}).get(token)
+            if isinstance(local, dict):
+                return {
+                    "token": token,
+                    **local,
+                    "user_id": vault_backend.current_user_id(),
+                }
         return None
     with _lock:
         if refresh:

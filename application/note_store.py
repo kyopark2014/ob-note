@@ -47,6 +47,9 @@ FILE_PREFIX = "F#"
 TOMBSTONE_PREFIX = "X#"
 META_PREFIX = "META#"
 UI_PREFS_SK = f"{META_PREFIX}ui"
+SHARES_SK = f"{META_PREFIX}shares"
+SHARE_INDEX_PREFIX = "SHARE#"
+SHARE_INDEX_SK = f"{META_PREFIX}share"
 HIDDEN_FOLDER_MARKERS = {".keep", ".gitkeep"}
 FOLDER_MARKER = ".keep"
 
@@ -2072,6 +2075,80 @@ def put_ui_prefs(prefs: dict[str, Any], *, user_id: Optional[str] = None) -> dic
         }
     )
     return clean
+
+
+# ---------------------------------------------------------------------------
+# public share registry (server-owned state, never a file users can write)
+# ---------------------------------------------------------------------------
+
+
+def _to_ddb(value: Any) -> Any:
+    """JSON-ish -> DynamoDB types: floats become Decimal, None/"" are dropped."""
+    from decimal import Decimal
+
+    if isinstance(value, bool) or value is None:
+        return value
+    if isinstance(value, float):
+        return Decimal(str(value))
+    if isinstance(value, dict):
+        return {
+            str(k): _to_ddb(v) for k, v in value.items() if v is not None and v != ""
+        }
+    if isinstance(value, (list, tuple)):
+        return [_to_ddb(v) for v in value if v is not None and v != ""]
+    return value
+
+
+def get_shares_registry(*, user_id: Optional[str] = None) -> dict[str, Any]:
+    """The user's share registry ``{"shares": {token: entry}, "permission": ...}``."""
+    item = _table().get_item(
+        Key={"pk": _pk(user_id), "sk": SHARES_SK}, ConsistentRead=True
+    ).get("Item")
+    data = _from_ddb(item.get("data")) if item else None
+    return data if isinstance(data, dict) else {}
+
+
+def put_shares_registry(data: dict[str, Any], *, user_id: Optional[str] = None) -> None:
+    _table().put_item(
+        Item={
+            "pk": _pk(user_id),
+            "sk": SHARES_SK,
+            "kind": "shares",
+            "data": _to_ddb(data),
+            "updated_at": utc_now(),
+        }
+    )
+
+
+def _share_index_pk(token: str) -> str:
+    return SHARE_INDEX_PREFIX + token
+
+
+def get_share_index_entry(token: str) -> Optional[dict[str, Any]]:
+    """Public token -> owner/path lookup (one GetItem, no user partition touched)."""
+    item = _table().get_item(
+        Key={"pk": _share_index_pk(token), "sk": SHARE_INDEX_SK}
+    ).get("Item")
+    if not item:
+        return None
+    entry = _from_ddb(item.get("entry"))
+    return entry if isinstance(entry, dict) else None
+
+
+def put_share_index_entry(token: str, entry: dict[str, Any]) -> None:
+    _table().put_item(
+        Item={
+            "pk": _share_index_pk(token),
+            "sk": SHARE_INDEX_SK,
+            "kind": "share-index",
+            "entry": _to_ddb(entry),
+            "updated_at": utc_now(),
+        }
+    )
+
+
+def delete_share_index_entry(token: str) -> None:
+    _table().delete_item(Key={"pk": _share_index_pk(token), "sk": SHARE_INDEX_SK})
 
 
 def json_safe_prefs(prefs: dict[str, Any]) -> dict[str, Any]:
