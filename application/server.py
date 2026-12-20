@@ -195,8 +195,11 @@ if _WEB_DIST.is_dir():
         # API / public share / legacy vault handled by earlier routes.
         if full_path.startswith("api/") or full_path.startswith("s/"):
             return HTMLResponse("Not Found", status_code=404)
-        candidate = _WEB_DIST / full_path
-        if candidate.is_file():
+        # An absolute full_path replaces _WEB_DIST and ".." escapes it, so serve the
+        # file only when the resolved path stays inside the web dist directory.
+        web_root = _WEB_DIST.resolve()
+        candidate = (web_root / full_path).resolve()
+        if candidate.is_relative_to(web_root) and candidate.is_file():
             return FileResponse(candidate)
         index = _WEB_DIST / "index.html"
         if index.is_file():
