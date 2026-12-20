@@ -313,9 +313,14 @@ def set_caller_token_from_headers(headers: Any) -> None:
 
 
 def _legacy_hmac_allowed() -> bool:
-    """Shared-HMAC signing is the legacy path; ``VAULT_LEGACY_HMAC=off`` disables it."""
-    value = (os.environ.get("VAULT_LEGACY_HMAC") or "on").strip().lower()
-    return value not in ("off", "0", "false", "no", "disabled")
+    """Whether this process may sign a shared-HMAC credential for a user.
+
+    Signing for a caller-supplied ``actor_id`` is exactly what lets a tenant
+    impersonate anyone, so it is off by default. Opt back in only for local
+    development / a staged rollout with ``VAULT_LEGACY_HMAC=on``.
+    """
+    value = (os.environ.get("VAULT_LEGACY_HMAC") or "").strip().lower()
+    return value in ("on", "1", "true", "yes", "enabled")
 
 
 def _is_loopback(url: str) -> bool:

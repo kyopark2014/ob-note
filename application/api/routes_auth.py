@@ -315,11 +315,18 @@ def _token_from_request(request: Request) -> str | None:
 def _shared_hmac_user_auth_enabled() -> bool:
     """Whether the shared ``VaultAgent`` HMAC may still identify a user.
 
-    Rollout switch: ``on`` (default, legacy) accepts it; ``off`` rejects it so
-    only per-user ``VaultUser`` tokens (Ed25519, minted by agentic-work) work.
+    Secure by default: as soon as per-user ``VaultUser`` tokens can be verified
+    (``VAULT_USER_TOKEN_PUBKEY`` is set) the shared HMAC stops identifying
+    users, because any holder of that secret could sign for any ``uid``.
+    ``VAULT_AGENT_HMAC_USER_AUTH=on`` keeps it as an explicit, temporary
+    rollout escape hatch; ``off`` closes it even without a public key.
     """
-    value = (os.environ.get("VAULT_AGENT_HMAC_USER_AUTH") or "on").strip().lower()
-    return value not in ("off", "0", "false", "no", "disabled")
+    value = (os.environ.get("VAULT_AGENT_HMAC_USER_AUTH") or "").strip().lower()
+    if value in ("on", "1", "true", "yes", "enabled"):
+        return True
+    if value in ("off", "0", "false", "no", "disabled"):
+        return False
+    return not (os.environ.get("VAULT_USER_TOKEN_PUBKEY") or "").strip()
 
 
 def _resolve_user_id(request: Request) -> str | None:
@@ -332,7 +339,13 @@ def _resolve_user_id(request: Request) -> str | None:
         return user_id
     if not _shared_hmac_user_auth_enabled():
         return None
-    return vault_agent_auth.verify_vault_agent_authorization(authorization)
+    uid = vault_agent_auth.verify_vault_agent_authorization(authorization)
+    if uid:
+        logger.warning(
+            "shared VaultAgent HMAC accepted for %s: legacy path, set "
+            "VAULT_USER_TOKEN_PUBKEY to retire it", uid,
+        )
+    return uid
 
 
 def _ensure_user_on_login(user_id: str) -> None:
