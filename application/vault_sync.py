@@ -244,6 +244,26 @@ def _legacy_enqueue_delete_tree(rel_dir: str) -> dict[str, Any]:
     return data
 
 
+def _contained_local_path(root: Path, rel: str) -> Optional[Path]:
+    """``root / rel`` only when it stays inside ``root`` (no ``..``, no symlink escape).
+
+    The pending queue is a JSON file under ``.vault/``, which users and agent code
+    can write. A forged op such as ``../../etc/passwd`` must never make the server
+    read a file outside the vault and upload it to the user's S3 prefix.
+    """
+    cleaned = (rel or "").replace("\\", "/").lstrip("/")
+    if not cleaned or ".." in cleaned.split("/") or "\x00" in cleaned:
+        return None
+    try:
+        resolved_root = root.resolve()
+        target = (root / cleaned).resolve()
+    except (OSError, ValueError):
+        return None
+    if target != resolved_root and resolved_root not in target.parents:
+        return None
+    return target
+
+
 def _upload_file(
     client,
     bucket: str,
@@ -254,7 +274,10 @@ def _upload_file(
     casing_map: Optional[dict[str, str]] = None,
 ) -> bool:
     """Upload local file to S3 using S3's existing folder casing when present."""
-    path = root / rel
+    path = _contained_local_path(root, rel)
+    if path is None:
+        logger.warning("Pending put refused; path escapes the vault: %r", rel)
+        return True  # drop the op from the queue
     if not path.is_file():
         alt = _find_local_file_ci(root, rel)
         if alt is None:
@@ -1547,8 +1570,8 @@ def _settings_put(rel: str) -> None:
     if not bucket:
         return
     cleaned = (rel or "").replace("\\", "/").lstrip("/")
-    path = vault_backend.settings_dir().parent / cleaned
-    if not path.is_file() or cleaned == f".vault/{_PENDING_NAME}":
+    path = _contained_local_path(vault_backend.settings_dir().parent, cleaned)
+    if path is None or not path.is_file() or cleaned == f".vault/{_PENDING_NAME}":
         return
     try:
         vault_backend._s3_client(region).upload_file(
