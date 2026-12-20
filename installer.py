@@ -70,6 +70,9 @@ ECR_NAME = f"ecr-for-{PROJECT}"
 CONTAINER_PORT = 8502
 LOG_GROUP = f"/ecs/app-for-{PROJECT}"
 VAULT_AGENT_SECRET = f"{PROJECT}/vault-agent-token"
+# VaultUser tokens are minted by agentic-work from its own session-signing-key.
+VAULT_TOKEN_ISSUER_PROJECT = "agentic-work"
+VAULT_TOKEN_KEY_LABEL = b"runtime-identity/ed25519/v1"
 COGNITO_ADMIN_PASSWORD_SECRET = f"{PROJECT}/cognito-admin-password"
 COGNITO_CLIENT_NAME = f"{PROJECT}-web-ui"
 COGNITO_ADMIN_USERNAME = "admin"
@@ -816,6 +819,47 @@ def ensure_listener_rule(
     return arn
 
 
+def vault_user_token_public_key(cfg: dict[str, Any]) -> str:
+    """Ed25519 public key that verifies agentic-work VaultUser tokens.
+
+    ob-note stores only the public half. An explicit config/env value wins;
+    otherwise the key is derived from the issuer project's session-signing-key
+    with the same label as agentic-work ``runtime_identity``.
+    """
+    explicit = (
+        str(cfg.get("vault_user_token_pubkey") or "").strip()
+        or (os.environ.get("VAULT_USER_TOKEN_PUBKEY") or "").strip()
+    )
+    if explicit:
+        return explicit
+
+    import base64
+    import hashlib
+    import hmac
+
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    issuer = (
+        str(cfg.get("vault_token_issuer_project") or VAULT_TOKEN_ISSUER_PROJECT).strip()
+        or VAULT_TOKEN_ISSUER_PROJECT
+    )
+    region = str(cfg.get("region") or "us-west-2")
+    secret = boto3.client("secretsmanager", region_name=region).get_secret_value(
+        SecretId=f"{issuer}/session-signing-key"
+    )["SecretString"]
+    seed = hmac.new(
+        secret.strip().encode("utf-8"),
+        VAULT_TOKEN_KEY_LABEL,
+        hashlib.sha256,
+    ).digest()
+    raw = Ed25519PrivateKey.from_private_bytes(seed).public_key().public_bytes(
+        serialization.Encoding.Raw,
+        serialization.PublicFormat.Raw,
+    )
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
 def register_task_definition(
     ecs,
     image_uri: str,
@@ -870,6 +914,14 @@ def register_task_definition(
         {"name": "VAULT_DIR", "value": "/app/data"},
         {"name": "PROJECT_NAME", "value": PROJECT},
     ]
+    vault_pubkey = vault_user_token_public_key(cfg)
+    if not vault_pubkey:
+        raise RuntimeError(
+            "VAULT_USER_TOKEN_PUBKEY could not be resolved; "
+            "ob-note cannot verify agentic-work VaultUser tokens"
+        )
+    environment.append({"name": "VAULT_USER_TOKEN_PUBKEY", "value": vault_pubkey})
+    logger.info("VaultUser token public key configured for ob-note")
     container: dict[str, Any] = {
         "name": "app",
         "image": image_uri,

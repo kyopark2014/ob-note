@@ -45,6 +45,10 @@ MCP_DESCRIPTION = "ob-note search-note Streamable HTTP MCP (Notes graph query)"
 RUNTIME_PREFIX = "search_note"
 ROLE_SLUG = "search-note-mcp"
 CONFIG_PREFIX = "search_note_mcp"
+# AgentCore drops custom headers unless the runtime allow-lists them.
+# agentic-work forwards the per-user VaultUser token in this header.
+USER_TOKEN_HEADER = "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Vault-Token"
+REQUEST_HEADER_CONFIGURATION = {"requestHeaderAllowlist": [USER_TOKEN_HEADER]}
 
 
 def load_config() -> dict[str, Any]:
@@ -672,6 +676,7 @@ def create_agent_runtime_func(
             networkConfiguration={"networkMode": "PUBLIC"},
             roleArn=agent_runtime_role,
             protocolConfiguration={"serverProtocol": "MCP"},
+            requestHeaderConfiguration=REQUEST_HEADER_CONFIGURATION,
             environmentVariables=env_vars,
             platformVersion="V2",
         )
@@ -725,6 +730,7 @@ def update_agent_runtime_func(
             roleArn=agent_runtime_role,
             networkConfiguration={"networkMode": "PUBLIC"},
             protocolConfiguration={"serverProtocol": "MCP"},
+            requestHeaderConfiguration=REQUEST_HEADER_CONFIGURATION,
             environmentVariables=env_vars,
             platformVersion="V2",
         )

@@ -451,6 +451,12 @@ def create_or_update_mcp_runtime(
         "OB_DOCS_URL": ob_docs_url.rstrip("/"),
         "SHARING_URL": ob_docs_url.rstrip("/"),
     }
+    # agentic-work forwards the per-user VaultUser token in this custom header.
+    request_header_configuration = {
+        "requestHeaderAllowlist": [
+            "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Vault-Token"
+        ]
+    }
 
     existing = find_agent_runtime_by_name(control, name)
     if existing:
@@ -465,6 +471,7 @@ def create_or_update_mcp_runtime(
             roleArn=role_arn,
             networkConfiguration={"networkMode": "PUBLIC"},
             protocolConfiguration={"serverProtocol": "MCP"},
+            requestHeaderConfiguration=request_header_configuration,
             environmentVariables=env_vars,
             platformVersion="V2",
         )
@@ -480,6 +487,7 @@ def create_or_update_mcp_runtime(
             networkConfiguration={"networkMode": "PUBLIC"},
             roleArn=role_arn,
             protocolConfiguration={"serverProtocol": "MCP"},
+            requestHeaderConfiguration=request_header_configuration,
             environmentVariables=env_vars,
             platformVersion="V2",
         )
