@@ -85,8 +85,29 @@ def _html_response(page: str) -> HTMLResponse:
     return HTMLResponse(
         content=page,
         media_type="text/html; charset=utf-8",
-        headers=_NO_STORE_HEADERS,
+        headers={**_NO_STORE_HEADERS, **viewer_html.VIEWER_HEADERS},
     )
+
+
+def _raw_media_headers(name: str, extra: dict | None = None) -> dict:
+    """Headers for public/preview raw media. SVG is never served as a document."""
+    headers = {
+        **(extra or {}),
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": viewer_html.RAW_MEDIA_CSP,
+    }
+    if Path(name).suffix.lower() == ".svg":
+        safe = Path(name).name.replace('"', "")
+        headers["Content-Disposition"] = f'attachment; filename="{safe}"'
+    return headers
+
+
+def _raw_media_response(target_or_bytes, name: str, extra: dict | None = None):
+    headers = _raw_media_headers(name, extra)
+    media = viewer_html.media_type_for_name(name)
+    if isinstance(target_or_bytes, (bytes, bytearray)):
+        return Response(content=target_or_bytes, media_type=media, headers=headers)
+    return FileResponse(target_or_bytes, media_type=media, headers=headers)
 
 
 @api_router.post("/share")
@@ -398,10 +419,9 @@ def preview_raw_asset(u: str, doc: str, path: str, exp: int, sig: str):
         raise HTTPException(status_code=404, detail="Asset not found")
     if Path(path).suffix.lower() not in preview_sign.MEDIA_SUFFIXES:
         raise HTTPException(status_code=404, detail="Asset not found")
-    headers = {
+    extra = {
         "Cache-Control": "private, no-store, no-cache, must-revalidate, max-age=0",
         "Pragma": "no-cache",
-        "X-Content-Type-Options": "nosniff",
     }
     with vault_backend.user_scope(u):
         rel = _share_asset_rel(doc, path, allow_basename_fallback=False)
@@ -410,21 +430,13 @@ def preview_raw_asset(u: str, doc: str, path: str, exp: int, sig: str):
         try:
             target = vault_backend.resolve_vault_path(rel)
             if target.is_file():
-                return FileResponse(
-                    target,
-                    media_type=viewer_html.media_type_for_name(target.name),
-                    headers=headers,
-                )
+                return _raw_media_response(target, target.name, extra)
         except ValueError:
             pass
         data = vault_share.read_vault_bytes(rel)
         if data is None:
             raise HTTPException(status_code=404, detail="Asset not found")
-    return Response(
-        content=data,
-        media_type=viewer_html.media_type_for_name(rel),
-        headers=headers,
-    )
+    return _raw_media_response(data, rel, extra)
 
 
 @public_router.get("/{token}/raw")
@@ -444,10 +456,9 @@ def share_raw_asset(
     share_type = vault_share.share_entry_type(entry)
     # Media only, decided on the requested name before touching the vault.
     _require_share_media(unquote(path or ""))
-    headers = {
+    extra = {
         "Cache-Control": "private, no-store, no-cache, must-revalidate, max-age=0",
         "Pragma": "no-cache",
-        "X-Content-Type-Options": "nosniff",
     }
     with vault_backend.user_scope(owner):
         if share_type == "file":
@@ -485,18 +496,10 @@ def share_raw_asset(
         try:
             target = vault_backend.resolve_vault_path(rel)
             if target.is_file():
-                return FileResponse(
-                    target,
-                    media_type=viewer_html.media_type_for_name(target.name),
-                    headers=headers,
-                )
+                return _raw_media_response(target, target.name, extra)
         except ValueError:
             pass
         data = vault_share.read_vault_bytes(rel)
         if data is None:
             raise HTTPException(status_code=404, detail="Asset not found")
-    return Response(
-        content=data,
-        media_type=viewer_html.media_type_for_name(rel),
-        headers=headers,
-    )
+    return _raw_media_response(data, rel, extra)

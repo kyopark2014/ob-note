@@ -433,7 +433,13 @@ def get_documents_document_markdown_viewer(
         + "".join(actions)
         + "</span>",
     )
-    return HTMLResponse(content=page, media_type="text/html; charset=utf-8")
+    from application.viewer_html import VIEWER_HEADERS
+
+    return HTMLResponse(
+        content=page,
+        media_type="text/html; charset=utf-8",
+        headers=VIEWER_HEADERS,
+    )
 
 
 @router.post("/projects/presign")

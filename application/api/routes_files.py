@@ -901,7 +901,16 @@ def render_markdown(request: Request, body: RenderBody) -> dict:
 def raw_file(request: Request, path: str) -> Response:
     require_user_id(request)
     target = _require_local_file(path)
-    return FileResponse(target, media_type=media_type_for_name(target.name))
+    headers = {
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": viewer_html.RAW_MEDIA_CSP,
+    }
+    if target.suffix.lower() == ".svg":
+        safe = target.name.replace('"', "")
+        headers["Content-Disposition"] = f'attachment; filename="{safe}"'
+    return FileResponse(
+        target, media_type=media_type_for_name(target.name), headers=headers
+    )
 
 
 @router.get("/view")
@@ -928,7 +937,7 @@ def view_vault_file(
     encoded = quote(path, safe="")
     download_href = f"/api/files/view?path={encoded}&download=1"
 
-    if force_download or (
+    if force_download or ext == ".svg" or (
         ext not in TEXT_VIEWER_EXTENSIONS and ext not in INLINE_BINARY_EXTENSIONS
     ):
         return FileResponse(
@@ -936,6 +945,10 @@ def view_vault_file(
             media_type=media_type_for_name(name),
             filename=name,
             content_disposition_type="attachment",
+            headers={
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": viewer_html.RAW_MEDIA_CSP,
+            },
         )
 
     if ext in INLINE_BINARY_EXTENSIONS:
@@ -944,6 +957,10 @@ def view_vault_file(
             media_type=media_type_for_name(name),
             filename=name,
             content_disposition_type="inline",
+            headers={
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": viewer_html.RAW_MEDIA_CSP,
+            },
         )
 
     data = target.read_bytes()
@@ -960,7 +977,11 @@ def view_vault_file(
         as_markdown=as_markdown,
         download_href=download_href,
     )
-    return HTMLResponse(content=page, media_type="text/html; charset=utf-8")
+    return HTMLResponse(
+        content=page,
+        media_type="text/html; charset=utf-8",
+        headers=viewer_html.VIEWER_HEADERS,
+    )
 
 
 @router.post("/upload")

@@ -325,6 +325,45 @@ def promote_video_embeds(html_body: str) -> str:
     return re.sub(r"<img\b[^>]*>", repl, html_body or "", flags=re.IGNORECASE)
 
 
+# Viewer pages ship no scripts; forbid them so a sanitizer miss still cannot
+# execute code on the app origin.
+VIEWER_CSP = (
+    "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; "
+    "media-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+)
+VIEWER_HEADERS = {
+    "Content-Security-Policy": VIEWER_CSP,
+    "X-Content-Type-Options": "nosniff",
+}
+RAW_MEDIA_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+
+
+def sanitize_html(body: str) -> str:
+    """Allow-list sanitize rendered markdown. Fails closed (escapes) without nh3."""
+    try:
+        import nh3  # type: ignore
+    except Exception:
+        return html.escape(body or "")
+    return nh3.clean(
+        body or "",
+        tags={
+            "a", "blockquote", "br", "code", "del", "details", "summary", "em",
+            "h1", "h2", "h3", "h4", "h5", "h6", "hr", "img", "li", "ol", "p",
+            "pre", "strong", "sub", "sup", "table", "tbody", "td", "th",
+            "thead", "tr", "ul",
+        },
+        attributes={
+            "a": {"href", "title"},
+            "img": {"src", "alt", "title"},
+            "code": {"class"},
+            "td": {"align"},
+            "th": {"align"},
+        },
+        url_schemes={"http", "https", "mailto", "wiki"},
+        link_rel="noopener noreferrer",
+    )
+
+
 def markdown_to_safe_html(text: str) -> str:
     prepared = linkify_toc_in_markdown(expand_video_markdown(text or ""))
     try:
@@ -337,7 +376,9 @@ def markdown_to_safe_html(text: str) -> str:
         )
     except Exception:
         body = _simple_markdown_to_html(prepared)
-    return promote_video_embeds(add_heading_ids(body))
+    # Raw HTML in notes must never reach the app origin: sanitize first, then
+    # add heading ids and promote video <img> tags to <video>.
+    return promote_video_embeds(add_heading_ids(sanitize_html(body)))
 
 
 _WIKI_ANY_RE = re.compile(r"(!)?\[\[([^\]|]*?)(?:\|([^\]]+))?\]\]")
