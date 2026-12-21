@@ -22,6 +22,8 @@ from pydantic import BaseModel, Field
 
 from application import session_cookie, utils, vault_agent_auth, vault_user_token
 
+from application import allow_list  # noqa: E402
+
 logger = logging.getLogger("routes_auth")
 
 router = APIRouter(prefix="/api", tags=["session"])
@@ -365,8 +367,20 @@ def _ensure_user_on_login(user_id: str) -> None:
         logger.exception("Failed to ensure documents dir for %s", user_id)
 
 
+def _session_user_allowed(user_id: str, request: Request) -> bool:
+    """Re-check sessions against the allow-list on every request (google mode).
+
+    Cognito mode and the loopback dev bypass authenticate by their own means.
+    """
+    if _auth_mode() != "google" or local_auth_bypass_enabled(request):
+        return True
+    return allow_list.is_allowed_user(user_id)
+
+
 def require_user_id(request: Request) -> str:
     user_id = _resolve_user_id(request)
+    if user_id and not _session_user_allowed(user_id, request):
+        raise HTTPException(status_code=403, detail="허용되지 않은 계정입니다.")
     if not user_id and local_auth_bypass_enabled(request):
         user_id = "local-dev"
     if not user_id:
@@ -423,6 +437,8 @@ def get_public_config(request: Request) -> PublicConfigResponse:
 @router.get("/session", response_model=SessionResponse)
 def get_session(request: Request) -> SessionResponse:
     user_id = _resolve_user_id(request)
+    if user_id and not _session_user_allowed(user_id, request):
+        user_id = None  # removed from the allow-list: treat as signed out
     if user_id:
         return SessionResponse(
             user_id=user_id,
@@ -475,7 +491,7 @@ def set_session(
             logger.warning("Google login rejected: %s", e)
             raise HTTPException(status_code=401, detail="Invalid Google credential") from e
 
-        user_id = idinfo["email"].strip()
+        user_id = allow_list.require_allowed_user(idinfo["email"])
         _set_user_cookie(response, request, user_id)
         _ensure_user_on_login(user_id)
         return SessionResponse(

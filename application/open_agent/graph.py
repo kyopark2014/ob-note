@@ -13,7 +13,6 @@ from typing_extensions import TypedDict
 
 from application.open_agent.llm import get_chat_model
 from application.open_agent.prompt import SYSTEM_PROMPT
-from application.open_agent.tools_code import get_code_tools
 from application.open_agent.tools_vault import get_vault_tools
 
 logger = logging.getLogger("open_agent.graph")
@@ -24,7 +23,7 @@ class State(TypedDict):
 
 
 def get_all_tools() -> list:
-    return [*get_vault_tools(), *get_code_tools()]
+    return [*get_vault_tools()]
 
 
 def _assistant_text(msg: AIMessage) -> str:

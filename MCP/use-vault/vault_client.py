@@ -459,27 +459,58 @@ def api_request_bytes(
         raise RuntimeError(f"Failed to reach ob-note at {base}: {exc}") from exc
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401
+        raise urllib.error.HTTPError(req.full_url, code, "redirect refused", headers, fp)
+
+
+def _assert_public_host(host: str) -> None:
+    """Reject hosts that resolve to loopback/private/link-local/reserved space."""
+    import ipaddress
+    import socket
+
+    if not host:
+        raise ValueError("source_url has no host")
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except socket.gaierror as exc:
+        raise ValueError(f"cannot resolve host: {host}") from exc
+    for info in infos:
+        addr = ipaddress.ip_address(info[4][0].split("%")[0])
+        if not addr.is_global:
+            raise ValueError("source_url must point to a public host")
+
+
 def fetch_bytes(
     url: str,
     *,
     timeout: float = 60.0,
     max_bytes: int = 15 * 1024 * 1024,
 ) -> tuple[bytes, str]:
-    """Download bytes from an http(s) URL. Returns ``(body, content_type)``."""
+    """Download bytes from a public https URL. Returns ``(body, content_type)``.
+
+    https only, public addresses only, redirects refused, remote error bodies
+    never echoed (SSRF guard: the MCP runs next to cloud metadata endpoints).
+    """
     cleaned = (url or "").strip()
     if not cleaned:
         raise ValueError("source_url is required")
     parsed = urllib.parse.urlparse(cleaned)
-    if parsed.scheme not in {"http", "https"}:
-        raise ValueError(f"unsupported URL scheme: {parsed.scheme or '(none)'}")
+    if parsed.scheme != "https":
+        raise ValueError(f"unsupported URL scheme: {parsed.scheme or '(none)'} (https only)")
+    if parsed.username or parsed.password:
+        raise ValueError("credentials in source_url are not allowed")
+    host = parsed.hostname or ""
+    _assert_public_host(host)
 
     req = urllib.request.Request(
         cleaned,
         headers={"Accept": "*/*", "User-Agent": "use-vault-mcp/1.0"},
         method="GET",
     )
+    opener = urllib.request.build_opener(_NoRedirect)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             ctype = (
                 resp.headers.get("Content-Type") or "application/octet-stream"
             ).split(";")[0].strip()
@@ -498,10 +529,9 @@ def fetch_bytes(
                 raise RuntimeError("Empty download")
             return data, ctype
     except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"HTTP {exc.code} GET {cleaned}: {detail[:500]}") from exc
+        raise RuntimeError(f"HTTP {exc.code} GET {host}") from exc
     except urllib.error.URLError as exc:
-        raise RuntimeError(f"Failed to fetch {cleaned}: {exc}") from exc
+        raise RuntimeError(f"Failed to fetch {host}") from exc
 
 
 def api_upload(

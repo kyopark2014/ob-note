@@ -127,7 +127,7 @@ def agent_health() -> dict:
         "harnessArn": None,
         "skills": [],
         "mcp": [],
-        "tools": ["vault_read", "vault_write", "vault_search", "vault_list", "execute_code", "bash"],
+        "tools": ["vault_read", "vault_write", "vault_search", "vault_list"],
         "models": catalog["models"],
         "default_model": catalog["default_model"],
     }

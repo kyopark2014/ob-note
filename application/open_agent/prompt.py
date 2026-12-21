@@ -12,7 +12,7 @@ SYSTEM_PROMPT = """\
 1. 노트 **읽기** → `vault_read(path)`
 2. 노트 **수정/저장** → `vault_write(path, content)` 로 **전체 본문**을 저장
 3. 검색 → `vault_search` / 목록 → `vault_list`
-4. 계산·파싱만 `execute_code` / `bash` 사용. **노트를 셸/코드로 쓰지 마세요.**
+4. 코드 실행 도구는 제공되지 않습니다. 노트는 반드시 vault 도구로만 다루세요.
 
 ## 노트 작성 규칙
 - 본문은 `# 제목` 한 줄로 시작. YAML frontmatter 금지.
@@ -79,8 +79,7 @@ def build_user_prompt(
     if attachment_block:
         lines.extend(["", attachment_block])
         lines.append(
-            "첨부 텍스트/이미지는 위 링크 또는 `vault_read`로 확인하세요. "
-            "필요하면 `execute_code`로 URL을 읽을 수 있습니다."
+            "첨부 텍스트/이미지는 위 링크 또는 `vault_read`로 확인하세요."
         )
     return "\n".join(lines)
 
