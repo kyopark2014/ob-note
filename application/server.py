@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from application.api.routes_allowlist import router as allowlist_router
 from application.api.routes_auth import bind_request_vault_user, router as auth_router
 from application.api.routes_agent import router as agent_router
 from application.api.routes_documents import router as documents_router
@@ -127,6 +128,7 @@ app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(VaultUserMiddleware)
 
 app.include_router(auth_router)
+app.include_router(allowlist_router)
 app.include_router(files_router)
 app.include_router(prefs_router)
 app.include_router(agent_router)

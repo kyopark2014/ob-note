@@ -559,11 +559,13 @@ await api.setSessionWithAccessToken(accessToken);
 ```
 
 백엔드는 tokeninfo로 audience를 검증한 뒤 email을 `user_id`로 씁니다.
+허용 계정은 DynamoDB `ob-note`의 `APP#allowlist` 항목이 기준이고, 항목이 없을 때만 `allowlist.json`으로 시드합니다.
+관리 API는 `GET/POST/DELETE /api/allowlist`이며 admin(`admin_emails` 또는 기본 `kyopark2014@gmail.com`)만 호출할 수 있습니다.
 
 ```python
 # application/api/routes_auth.py
 idinfo = verify_google_access_token(access_token, google_client_id)
-user_id = idinfo["email"]  # 예: alice@example.com
+user_id = allow_list.require_allowed_user(idinfo["email"])
 ```
 
 #### Cognito 인증

@@ -50,6 +50,8 @@ UI_PREFS_SK = f"{META_PREFIX}ui"
 SHARES_SK = f"{META_PREFIX}shares"
 SHARE_INDEX_PREFIX = "SHARE#"
 SHARE_INDEX_SK = f"{META_PREFIX}share"
+ALLOWLIST_PK = "APP#allowlist"
+ALLOWLIST_SK = f"{META_PREFIX}ids"
 HIDDEN_FOLDER_MARKERS = {".keep", ".gitkeep"}
 FOLDER_MARKER = ".keep"
 
@@ -2149,6 +2151,43 @@ def put_share_index_entry(token: str, entry: dict[str, Any]) -> None:
 
 def delete_share_index_entry(token: str) -> None:
     _table().delete_item(Key={"pk": _share_index_pk(token), "sk": SHARE_INDEX_SK})
+
+
+# ---------------------------------------------------------------------------
+# Google-login allowlist (app-wide; not under a user partition)
+# ---------------------------------------------------------------------------
+
+
+def get_allowlist_ids() -> Optional[list[str]]:
+    """Return stored allowlist ids, or None when the item has not been created."""
+    item = _table().get_item(
+        Key={"pk": ALLOWLIST_PK, "sk": ALLOWLIST_SK},
+        ConsistentRead=True,
+    ).get("Item")
+    if not item:
+        return None
+    raw = item.get("ids") or []
+    if not isinstance(raw, list):
+        return []
+    return [str(x) for x in raw if str(x).strip()]
+
+
+def put_allowlist_ids(ids: list[str], *, create_only: bool = False) -> list[str]:
+    """Replace the allowlist. ``create_only`` seeds only when the item is absent."""
+    ordered = sorted({str(x).strip().lower() for x in ids if str(x).strip()})
+    kwargs: dict[str, Any] = {
+        "Item": {
+            "pk": ALLOWLIST_PK,
+            "sk": ALLOWLIST_SK,
+            "kind": "allowlist",
+            "ids": ordered,
+            "updated_at": utc_now(),
+        }
+    }
+    if create_only:
+        kwargs["ConditionExpression"] = Attr("pk").not_exists()
+    _table().put_item(**kwargs)
+    return ordered
 
 
 def json_safe_prefs(prefs: dict[str, Any]) -> dict[str, Any]:
