@@ -8,6 +8,8 @@ DEFAULT_MODEL = "Claude 5.0 Sonnet"
 
 # UI order (same family as harness-work routes_config.MODELS).
 MODEL_NAMES: list[str] = [
+    "Claude 5.6 Opus",
+    "Claude 5.6 Sonnet",
     "Claude 5.5 Opus",
     "Claude 5.0 Sonnet",
     "Claude 5.0 Opus",
@@ -44,6 +46,10 @@ MODEL_NAMES: list[str] = [
 
 # One profile per display name (region is informational; InvokeHarness uses modelId).
 _MODEL_PROFILES: dict[str, dict[str, Any]] = {
+    "Claude 5.6 Sonnet": {
+        "model_type": "claude",
+        "model_id": "global.anthropic.claude-sonnet-5-6",
+    },
     "Claude 5.5 Sonnet": {
         "model_type": "claude",
         "model_id": "global.anthropic.claude-sonnet-5-5",
@@ -51,6 +57,10 @@ _MODEL_PROFILES: dict[str, dict[str, Any]] = {
     "Claude 5.0 Sonnet": {
         "model_type": "claude",
         "model_id": "us.anthropic.claude-sonnet-5",
+    },
+    "Claude 5.6 Opus": {
+        "model_type": "claude",
+        "model_id": "us.anthropic.claude-opus-5-6",
     },
     "Claude 5.5 Opus": {
         "model_type": "claude",
