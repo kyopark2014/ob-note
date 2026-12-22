@@ -27,6 +27,8 @@ export type RecoverableBatchJob = {
   createdAt?: string | null;
   completedAt?: string | null;
   failureReason?: string | null;
+  segmentOffset?: number;
+  audioKey?: string;
 };
 
 export type MeetingView = "live" | "batch";

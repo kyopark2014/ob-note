@@ -73,6 +73,7 @@ def _invoke(method: str, path: str, user_id: str, *, query: dict | None = None, 
 
 class BatchBody(BaseModel):
     key: str = Field(..., min_length=1, max_length=1024)
+    segmentOffset: float = Field(0, ge=0)
 
 
 @router.get("/stream-url")
@@ -87,7 +88,12 @@ def upload_url(request: Request, size: int = Query(..., ge=1)) -> dict:
 
 @router.post("/batch-transcribe")
 def batch_transcribe(request: Request, body: BatchBody) -> dict:
-    return _invoke("POST", "/batch-transcribe", require_user_id(request), body={"key": body.key})
+    return _invoke(
+        "POST",
+        "/batch-transcribe",
+        require_user_id(request),
+        body={"key": body.key, "segmentOffset": body.segmentOffset},
+    )
 
 
 @router.get("/batch-jobs")

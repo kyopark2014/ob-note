@@ -12,6 +12,10 @@ GET  /upload-url          — S3 presigned PUT for full WAV
 POST /batch-transcribe    — StartTranscriptionJob on uploaded WAV
 GET  /batch-job/{name}    — poll job + speaker-labeled transcript
 GET  /batch-jobs          — recent jobs for this user (recover UX)
+
+Batch jobs are written to DynamoDB when transcription starts and again when
+the job completes (client poll or EventBridge). The browser can disconnect
+and later resume from that stored status.
 """
 
 from __future__ import annotations
@@ -40,13 +44,19 @@ PREFERRED_LANGUAGE = os.environ.get("TRANSCRIBE_PREFERRED_LANGUAGE", "ko-KR")
 BUCKET_NAME = os.environ.get("BUCKET_NAME", "")
 # Objects land at ``{userId}/meeting-log/incoming/{uuid}.wav``.
 AUDIO_SUFFIX = "meeting-log/incoming"
+RESULT_SUFFIX = "meeting-log/results"
 PRESIGN_EXPIRES = "299"
 MAX_UPLOAD_BYTES = int(os.environ.get("MAX_UPLOAD_BYTES", str(400 * 1024 * 1024)))
 SPEAKERS = ["A", "B", "C", "D"]
 MAX_SPEAKERS = 6
+JOB_SK_PREFIX = "MEETING#JOB#"
+JOB_OWNER_SK = "OWNER"
+# Keep inline transcript JSON under DynamoDB's 400KB item limit.
+ENTRIES_INLINE_MAX_BYTES = 280_000
 
 _s3 = None
 _transcribe = None
+_ddb = None
 
 
 def _region() -> str:
@@ -81,6 +91,33 @@ def transcribe():
     if _transcribe is None:
         _transcribe = boto3.client("transcribe", region_name=_region())
     return _transcribe
+
+
+def _table_name() -> str:
+    return (
+        os.environ.get("DYNAMODB_TABLE")
+        or os.environ.get("NOTES_DDB_TABLE")
+        or ""
+    ).strip()
+
+
+def ddb_enabled() -> bool:
+    return bool(_table_name())
+
+
+def ddb_table():
+    global _ddb
+    if _ddb is None:
+        _ddb = boto3.resource("dynamodb", region_name=_region()).Table(_table_name())
+    return _ddb
+
+
+def reset_clients() -> None:
+    """Drop cached AWS clients (tests)."""
+    global _s3, _transcribe, _ddb
+    _s3 = None
+    _transcribe = None
+    _ddb = None
 
 
 def language_options_list() -> List[str]:
@@ -156,6 +193,28 @@ def _user_tag(user_id: str) -> str:
 
 def _user_audio_prefix(user_id: str) -> str:
     return f"{_s3_storage_user_segment(user_id)}/{AUDIO_SUFFIX}"
+
+
+def _user_result_key(user_id: str, job_name: str) -> str:
+    return f"{_s3_storage_user_segment(user_id)}/{RESULT_SUFFIX}/{job_name}.json"
+
+
+def _user_pk(user_id: str) -> str:
+    return f"USER#{_sanitize_user_segment(user_id)}"
+
+
+def _job_sk(job_name: str) -> str:
+    return f"{JOB_SK_PREFIX}{job_name}"
+
+
+def _owner_pk(job_name: str) -> str:
+    return f"MEETINGJOB#{job_name}"
+
+
+def _utc_now() -> str:
+    return dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace(
+        "+00:00", "Z"
+    )
 
 
 def _parse_body(event: Dict[str, Any]) -> Dict[str, Any]:
@@ -301,6 +360,250 @@ def parse_batch_items(transcript: Dict[str, Any]) -> List[Dict[str, Any]]:
     return out
 
 
+def _from_ddb_number(value: Any) -> Any:
+    if hasattr(value, "to_integral_value"):
+        as_int = int(value)
+        return as_int if value == as_int else float(value)
+    return value
+
+
+def _job_item_to_public(item: Dict[str, Any], *, include_entries: bool = False) -> Dict[str, Any]:
+    body: Dict[str, Any] = {
+        "jobName": item.get("jobName"),
+        "status": item.get("status") or "UNKNOWN",
+        "createdAt": item.get("createdAt"),
+        "completedAt": item.get("completedAt"),
+        "mediaUri": item.get("mediaUri") or "",
+        "audioKey": item.get("audioKey") or "",
+        "segmentOffset": float(_from_ddb_number(item.get("segmentOffset") or 0) or 0),
+    }
+    if item.get("error"):
+        body["error"] = item.get("error")
+        body["failureReason"] = item.get("error")
+    if include_entries and body["status"] == "COMPLETED":
+        entries = _load_job_entries(item)
+        if entries is not None:
+            body["entries"] = entries
+            body["fullText"] = item.get("fullText") or ""
+    return body
+
+
+def _load_job_entries(item: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
+    raw = item.get("entriesJson")
+    if isinstance(raw, str) and raw:
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, list):
+            return parsed
+    key = str(item.get("entriesS3Key") or "")
+    if key and BUCKET_NAME:
+        try:
+            obj = s3().get_object(Bucket=BUCKET_NAME, Key=key)
+            parsed = json.loads(obj["Body"].read().decode("utf-8"))
+            if isinstance(parsed, list):
+                return parsed
+        except Exception:  # noqa: BLE001
+            logger.exception("Failed to load meeting-log entries from S3")
+    return None
+
+
+def _get_job_item(user_id: str, job_name: str) -> Optional[Dict[str, Any]]:
+    if not ddb_enabled():
+        return None
+    try:
+        item = ddb_table().get_item(
+            Key={"pk": _user_pk(user_id), "sk": _job_sk(job_name)},
+            ConsistentRead=True,
+        ).get("Item")
+    except Exception:  # noqa: BLE001
+        logger.exception("DynamoDB get meeting job failed")
+        return None
+    return item if isinstance(item, dict) else None
+
+
+def _lookup_job_owner(job_name: str) -> str:
+    if not ddb_enabled():
+        return ""
+    try:
+        item = ddb_table().get_item(
+            Key={"pk": _owner_pk(job_name), "sk": JOB_OWNER_SK},
+            ConsistentRead=True,
+        ).get("Item") or {}
+    except Exception:  # noqa: BLE001
+        logger.exception("DynamoDB owner lookup failed")
+        return ""
+    uid = item.get("userId")
+    return uid.strip() if isinstance(uid, str) else ""
+
+
+def _put_job_record(user_id: str, record: Dict[str, Any]) -> None:
+    if not ddb_enabled():
+        return
+    job_name = str(record.get("jobName") or "")
+    if not job_name:
+        return
+    item = {
+        "pk": _user_pk(user_id),
+        "sk": _job_sk(job_name),
+        "kind": "meeting-job",
+        "userId": _sanitize_user_segment(user_id),
+        "jobName": job_name,
+        "status": record.get("status") or "IN_PROGRESS",
+        "audioKey": record.get("audioKey") or "",
+        "mediaUri": record.get("mediaUri") or "",
+        "segmentOffset": str(record.get("segmentOffset") or 0),
+        "createdAt": record.get("createdAt") or _utc_now(),
+        "updatedAt": _utc_now(),
+    }
+    if record.get("completedAt"):
+        item["completedAt"] = record["completedAt"]
+    if record.get("error"):
+        item["error"] = str(record["error"])
+    if record.get("fullText"):
+        item["fullText"] = str(record["fullText"])[:20_000]
+    entries = record.get("entries")
+    if isinstance(entries, list):
+        payload = json.dumps(entries, ensure_ascii=False)
+        if len(payload.encode("utf-8")) <= ENTRIES_INLINE_MAX_BYTES:
+            item["entriesJson"] = payload
+        elif BUCKET_NAME:
+            key = _user_result_key(user_id, job_name)
+            s3().put_object(
+                Bucket=BUCKET_NAME,
+                Key=key,
+                Body=payload.encode("utf-8"),
+                ContentType="application/json",
+            )
+            item["entriesS3Key"] = key
+    try:
+        ddb_table().put_item(Item=item)
+        ddb_table().put_item(
+            Item={
+                "pk": _owner_pk(job_name),
+                "sk": JOB_OWNER_SK,
+                "kind": "meeting-job-owner",
+                "userId": _sanitize_user_segment(user_id),
+                "jobName": job_name,
+                "updatedAt": item["updatedAt"],
+            }
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception("DynamoDB put meeting job failed")
+
+
+def _list_ddb_jobs(user_id: str, *, limit: int = 20) -> List[Dict[str, Any]]:
+    if not ddb_enabled():
+        return []
+    try:
+        resp = ddb_table().query(
+            KeyConditionExpression="pk = :pk AND begins_with(sk, :sk)",
+            ExpressionAttributeValues={
+                ":pk": _user_pk(user_id),
+                ":sk": JOB_SK_PREFIX,
+            },
+            ProjectionExpression=(
+                "jobName, #st, createdAt, completedAt, mediaUri, audioKey, "
+                "segmentOffset, #err"
+            ),
+            ExpressionAttributeNames={"#st": "status", "#err": "error"},
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception("DynamoDB list meeting jobs failed")
+        return []
+    items = [row for row in (resp.get("Items") or []) if isinstance(row, dict)]
+    items.sort(key=lambda row: str(row.get("createdAt") or ""), reverse=True)
+    return items[: max(1, min(int(limit or 20), 50))]
+
+
+def _download_transcript(uri: str) -> Dict[str, Any]:
+    with urllib.request.urlopen(uri, timeout=55) as handle:
+        return json.loads(handle.read().decode("utf-8"))
+
+
+def _refresh_job_from_transcribe(job_name: str, user_id: str) -> Dict[str, Any]:
+    """Read Transcribe, persist terminal state, and return a public job body."""
+    stored = _get_job_item(user_id, job_name) or {}
+    try:
+        resp = transcribe().get_transcription_job(TranscriptionJobName=job_name)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("GetTranscriptionJob failed")
+        if stored:
+            return _job_item_to_public(stored, include_entries=True)
+        return {"error": "Failed to get job", "detail": str(exc), "_status": 502}
+
+    job = resp.get("TranscriptionJob") or {}
+    if not _job_belongs_to_user(job, user_id):
+        return {"error": "Job not found", "_status": 404}
+
+    status = job.get("TranscriptionJobStatus") or "UNKNOWN"
+    media_uri = ((job.get("Media") or {}).get("MediaFileUri") or "")
+    body: Dict[str, Any] = {
+        "jobName": job_name,
+        "status": status,
+        "createdAt": _iso(job.get("CreationTime")) or stored.get("createdAt"),
+        "completedAt": _iso(job.get("CompletionTime")),
+        "mediaUri": media_uri,
+        "audioKey": stored.get("audioKey") or "",
+        "segmentOffset": float(_from_ddb_number(stored.get("segmentOffset") or 0) or 0),
+    }
+    if status == "FAILED":
+        body["error"] = job.get("FailureReason") or "Transcription failed"
+        _put_job_record(
+            user_id,
+            {
+                **body,
+                "audioKey": body.get("audioKey"),
+                "error": body["error"],
+            },
+        )
+        return body
+    if status != "COMPLETED":
+        if stored:
+            _put_job_record(
+                user_id,
+                {
+                    **body,
+                    "audioKey": stored.get("audioKey") or body.get("audioKey"),
+                    "createdAt": stored.get("createdAt") or body.get("createdAt"),
+                },
+            )
+        return body
+
+    uri = (job.get("Transcript") or {}).get("TranscriptFileUri") or ""
+    if not uri:
+        return {"error": "Missing TranscriptFileUri", "_status": 502}
+    try:
+        transcript = _download_transcript(uri)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Failed to download transcript")
+        return {
+            "error": "Failed to download transcript",
+            "detail": str(exc),
+            "_status": 502,
+        }
+
+    entries = parse_batch_items(transcript)
+    full_text = (
+        ((transcript.get("results") or {}).get("transcripts") or [{}])[0].get("transcript")
+        or ""
+    )
+    body["entries"] = entries
+    body["fullText"] = full_text
+    _put_job_record(
+        user_id,
+        {
+            **body,
+            "audioKey": stored.get("audioKey") or "",
+            "createdAt": stored.get("createdAt") or body.get("createdAt"),
+            "entries": entries,
+            "fullText": full_text,
+        },
+    )
+    return body
+
+
 def _handle_upload_url(event: Dict[str, Any], user_id: str) -> Dict[str, Any]:
     if not BUCKET_NAME:
         return _response(500, {"error": "BUCKET_NAME is not configured"})
@@ -354,6 +657,12 @@ def _handle_batch_start(event: Dict[str, Any], user_id: str) -> Dict[str, Any]:
         return _response(400, {"error": str(exc)})
     if not key.startswith(f"{prefix}/") or ".." in key:
         return _response(400, {"error": "Invalid audio key"})
+    try:
+        segment_offset = float(payload.get("segmentOffset") or 0)
+    except (TypeError, ValueError):
+        segment_offset = 0.0
+    if segment_offset < 0:
+        segment_offset = 0.0
 
     job_name = f"meeting-log-{_user_tag(user_id)}-{uuid.uuid4().hex}"
     media_uri = f"s3://{BUCKET_NAME}/{key}"
@@ -374,7 +683,27 @@ def _handle_batch_start(event: Dict[str, Any], user_id: str) -> Dict[str, Any]:
         return _response(
             502, {"error": "Failed to start batch transcription", "detail": str(exc)}
         )
-    return _response(200, {"jobName": job_name, "status": "IN_PROGRESS"})
+    created_at = _utc_now()
+    _put_job_record(
+        user_id,
+        {
+            "jobName": job_name,
+            "status": "IN_PROGRESS",
+            "audioKey": key,
+            "mediaUri": media_uri,
+            "segmentOffset": segment_offset,
+            "createdAt": created_at,
+        },
+    )
+    return _response(
+        200,
+        {
+            "jobName": job_name,
+            "status": "IN_PROGRESS",
+            "segmentOffset": segment_offset,
+            "createdAt": created_at,
+        },
+    )
 
 
 def _media_uri_for_user(user_id: str) -> str:
@@ -410,47 +739,19 @@ def _handle_batch_job(job_name: str, user_id: str) -> Dict[str, Any]:
     job_name = urllib.parse.unquote(job_name)
     if not job_name.startswith("meeting-log-"):
         return _response(404, {"error": "Job not found"})
-    try:
-        resp = transcribe().get_transcription_job(TranscriptionJobName=job_name)
-    except Exception as exc:  # noqa: BLE001
-        logger.exception("GetTranscriptionJob failed")
-        return _response(502, {"error": "Failed to get job", "detail": str(exc)})
 
-    job = resp.get("TranscriptionJob") or {}
-    if not _job_belongs_to_user(job, user_id):
-        return _response(404, {"error": "Job not found"})
+    stored = _get_job_item(user_id, job_name)
+    if stored and stored.get("status") == "COMPLETED":
+        cached = _job_item_to_public(stored, include_entries=True)
+        if cached.get("entries") is not None:
+            return _response(200, cached)
+    if stored and stored.get("status") == "FAILED":
+        return _response(200, _job_item_to_public(stored))
 
-    status = job.get("TranscriptionJobStatus") or "UNKNOWN"
-    body: Dict[str, Any] = {
-        "jobName": job_name,
-        "status": status,
-        "createdAt": _iso(job.get("CreationTime")),
-        "completedAt": _iso(job.get("CompletionTime")),
-        "mediaUri": ((job.get("Media") or {}).get("MediaFileUri") or ""),
-    }
-    if status == "FAILED":
-        body["error"] = job.get("FailureReason") or "Transcription failed"
-        return _response(200, body)
-    if status != "COMPLETED":
-        return _response(200, body)
-
-    uri = (job.get("Transcript") or {}).get("TranscriptFileUri") or ""
-    if not uri:
-        return _response(502, {"error": "Missing TranscriptFileUri"})
-    try:
-        # Long meetings produce multi-MB transcript JSON; allow more than the
-        # default socket timeout so recover/poll can finish.
-        with urllib.request.urlopen(uri, timeout=55) as handle:
-            transcript = json.loads(handle.read().decode("utf-8"))
-    except Exception as exc:  # noqa: BLE001
-        logger.exception("Failed to download transcript")
-        return _response(502, {"error": "Failed to download transcript", "detail": str(exc)})
-
-    body["entries"] = parse_batch_items(transcript)
-    body["fullText"] = (
-        ((transcript.get("results") or {}).get("transcripts") or [{}])[0].get("transcript")
-        or ""
-    )
+    body = _refresh_job_from_transcribe(job_name, user_id)
+    status_code = int(body.pop("_status", 200) or 200)
+    if status_code >= 400:
+        return _response(status_code, body)
     return _response(200, body)
 
 
@@ -470,6 +771,34 @@ def _handle_batch_jobs(user_id: str, *, limit: int = 20) -> Dict[str, Any]:
         name = str(row.get("jobName") or "")
         if name:
             by_name[name] = row
+
+    for item in _list_ddb_jobs(user_id, limit=limit):
+        public = _job_item_to_public(item)
+        status = str(public.get("status") or "")
+        if status in {"IN_PROGRESS", "QUEUED"}:
+            refreshed = _refresh_job_from_transcribe(str(public.get("jobName") or ""), user_id)
+            if not refreshed.get("_status"):
+                public = {
+                    "jobName": refreshed.get("jobName"),
+                    "status": refreshed.get("status") or status,
+                    "createdAt": refreshed.get("createdAt"),
+                    "completedAt": refreshed.get("completedAt"),
+                    "mediaUri": refreshed.get("mediaUri") or "",
+                    "audioKey": refreshed.get("audioKey") or public.get("audioKey") or "",
+                    "segmentOffset": refreshed.get("segmentOffset") or 0,
+                    "failureReason": refreshed.get("error"),
+                }
+        _add_summary(
+            {
+                "jobName": public.get("jobName"),
+                "status": public.get("status") or "UNKNOWN",
+                "createdAt": public.get("createdAt"),
+                "completedAt": public.get("completedAt"),
+                "failureReason": public.get("failureReason") or public.get("error"),
+                "segmentOffset": public.get("segmentOffset") or 0,
+                "audioKey": public.get("audioKey") or "",
+            }
+        )
 
     # 1) Modern jobs: name embeds the per-user tag.
     token: Optional[str] = None
@@ -572,7 +901,32 @@ def _handle_batch_jobs(user_id: str, *, limit: int = 20) -> Dict[str, Any]:
     return _response(200, {"jobs": summaries[:limit]})
 
 
+def _handle_transcribe_event(event: Dict[str, Any]) -> Dict[str, Any]:
+    """Persist Transcribe completion even when the browser is offline."""
+    detail = event.get("detail") or {}
+    if not isinstance(detail, dict):
+        return _response(400, {"error": "Invalid event"})
+    job_name = str(detail.get("TranscriptionJobName") or "").strip()
+    status = str(detail.get("TranscriptionJobStatus") or "").strip()
+    if not job_name.startswith("meeting-log-"):
+        return _response(200, {"ok": True, "skipped": True})
+    if status not in {"COMPLETED", "FAILED"}:
+        return _response(200, {"ok": True, "status": status or "UNKNOWN"})
+    user_id = _lookup_job_owner(job_name)
+    if not user_id:
+        logger.warning("No DynamoDB owner for meeting job %s", job_name)
+        return _response(200, {"ok": True, "skipped": True, "reason": "unknown-job"})
+    body = _refresh_job_from_transcribe(job_name, user_id)
+    if body.get("_status"):
+        logger.error("Failed to persist meeting job %s: %s", job_name, body)
+        return _response(int(body.get("_status") or 502), {"error": body.get("error")})
+    return _response(200, {"ok": True, "jobName": job_name, "status": body.get("status")})
+
+
 def lambda_handler(event, _context):
+    if str(event.get("source") or "") == "aws.transcribe":
+        return _handle_transcribe_event(event)
+
     method = _method(event)
     path = _path(event)
 

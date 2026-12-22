@@ -9,7 +9,9 @@ import {
   MEETING_LOG_CONFIG,
   SPEAKERS,
   STORAGE_KEY_LEGACY,
+  meetingAppliedJobsStorageKey,
   meetingBatchStorageKey,
+  meetingClearedAtStorageKey,
   meetingEntriesStorageKey,
   meetingPendingJobStorageKey,
   type SpeakerId,
@@ -35,6 +37,35 @@ function loadJson<T>(key: string, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+function isNetworkFailure(err: unknown): boolean {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return true;
+  const raw = String(err instanceof Error ? err.message : err || "");
+  return (
+    raw === "Failed to fetch" ||
+    /network|offline|Load failed|Failed to fetch|NetworkError/i.test(raw)
+  );
+}
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+async function waitForNetwork(): Promise<void> {
+  if (typeof navigator === "undefined" || navigator.onLine) {
+    await waitMs(1500);
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    const done = () => {
+      window.removeEventListener("online", done);
+      window.clearTimeout(timer);
+      resolve();
+    };
+    const timer = window.setTimeout(done, 5000);
+    window.addEventListener("online", done);
+  });
 }
 
 function joinTokens(tokens: Array<{ type?: string; content?: string }>): string {
@@ -67,6 +98,7 @@ export function useMeetingLog(userId: string | null) {
   /** Only persist after this user's storage has been loaded (avoids cross-user overwrite). */
   const [hydratedUserId, setHydratedUserId] = useState<string | null>(null);
   const [pendingJob, setPendingJob] = useState<PendingBatchJob | null>(null);
+  const [appliedJobNames, setAppliedJobNames] = useState<string[]>([]);
   const [recoverJobs, setRecoverJobs] = useState<RecoverableBatchJob[]>([]);
   const [recoverOpen, setRecoverOpen] = useState(false);
   const [recoverBusy, setRecoverBusy] = useState(false);
@@ -92,6 +124,11 @@ export function useMeetingLog(userId: string | null) {
   const audioCtxRef = useRef<AudioContext | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const batchBusyRef = useRef(false);
+  const pendingJobRef = useRef<PendingBatchJob | null>(null);
+  const appliedJobNamesRef = useRef<string[]>([]);
+  const syncBusyRef = useRef(false);
+  const clearedAtRef = useRef(0);
+  const syncServerJobsRef = useRef<() => Promise<void>>(async () => {});
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
 
   autoSpeakerRef.current = autoSpeaker;
@@ -102,6 +139,8 @@ export function useMeetingLog(userId: string | null) {
   recordedAtRef.current = recordedAt;
   listeningRef.current = listening;
   batchBusyRef.current = batchBusy;
+  pendingJobRef.current = pendingJob;
+  appliedJobNamesRef.current = appliedJobNames;
 
   // Load / clear meeting state when the signed-in user changes.
   useEffect(() => {
@@ -160,6 +199,8 @@ export function useMeetingLog(userId: string | null) {
       setCanSaveVault(false);
       setSavingVault(false);
       setPendingJob(null);
+      setAppliedJobNames([]);
+      clearedAtRef.current = 0;
       setRecoverJobs([]);
       setRecoverOpen(false);
       setRecoverBusy(false);
@@ -183,15 +224,28 @@ export function useMeetingLog(userId: string | null) {
       meetingPendingJobStorageKey(userId),
       null,
     );
+    const nextApplied = loadJson<string[]>(meetingAppliedJobsStorageKey(userId), []);
+    let nextClearedAt = 0;
+    try {
+      nextClearedAt = Number(localStorage.getItem(meetingClearedAtStorageKey(userId)) || 0);
+    } catch {
+      nextClearedAt = 0;
+    }
+    clearedAtRef.current = Number.isFinite(nextClearedAt) ? nextClearedAt : 0;
     setEntries(Array.isArray(nextEntries) ? nextEntries : []);
     setBatchEntries(Array.isArray(nextBatch) ? nextBatch : []);
     setPendingJob(
       nextPending && typeof nextPending.jobName === "string" ? nextPending : null,
     );
+    setAppliedJobNames(
+      Array.isArray(nextApplied)
+        ? nextApplied.filter((name) => typeof name === "string" && name)
+        : [],
+    );
     setView("live");
     setStatus(
       nextPending?.jobName
-        ? "이전에 진행 중이던 배치 변환이 있습니다. '변환 결과 불러오기'로 확인할 수 있습니다."
+        ? "이전에 진행 중이던 변환 상태를 확인하는 중…"
         : "마이크를 눌러 기록을 시작하세요.",
     );
     setBatchBusy(false);
@@ -239,17 +293,39 @@ export function useMeetingLog(userId: string | null) {
     }
   }, [pendingJob, userId, hydratedUserId]);
 
+  useEffect(() => {
+    if (!userId || hydratedUserId !== userId) return;
+    localStorage.setItem(
+      meetingAppliedJobsStorageKey(userId),
+      JSON.stringify(appliedJobNames.slice(-40)),
+    );
+  }, [appliedJobNames, userId, hydratedUserId]);
+
   const persistPendingJob = useCallback((job: PendingBatchJob | null) => {
     setPendingJob(job);
+  }, []);
+
+  const rememberAppliedJob = useCallback((jobName?: string) => {
+    const name = String(jobName || "").trim();
+    if (!name) return;
+    setAppliedJobNames((prev) => (prev.includes(name) ? prev : [...prev, name]));
   }, []);
 
   const applyCompletedBatch = useCallback(
     (
       result: { entries?: BatchEntry[] },
       segmentOffset: number,
-      opts?: { replace?: boolean },
+      opts?: { replace?: boolean; jobName?: string },
     ) => {
       const replace = opts?.replace === true;
+      const jobName = String(opts?.jobName || "").trim();
+      if (jobName && appliedJobNamesRef.current.includes(jobName) && !replace) {
+        persistPendingJob(null);
+        setView("batch");
+        setCanSaveVault(true);
+        setStatus("이미 반영된 변환 결과입니다.");
+        return 0;
+      }
       const segmentEntries = (Array.isArray(result.entries) ? result.entries : []).map(
         (entry) => ({
           ...entry,
@@ -265,6 +341,7 @@ export function useMeetingLog(userId: string | null) {
       setView("batch");
       setCanSaveVault(true);
       persistPendingJob(null);
+      rememberAppliedJob(jobName);
       const added = segmentEntries.filter((entry) => String(entry.text || "").trim())
         .length;
       setStatus(
@@ -274,7 +351,7 @@ export function useMeetingLog(userId: string | null) {
       );
       return added;
     },
-    [persistPendingJob],
+    [persistPendingJob, rememberAppliedJob],
   );
 
   const pollBatchJobUntilDone = useCallback(
@@ -287,22 +364,42 @@ export function useMeetingLog(userId: string | null) {
         detail?: string;
         error?: string;
         entries?: BatchEntry[];
+        segmentOffset?: number;
       } = { jobName, status: "IN_PROGRESS" };
 
-      for (let i = 0; i < BATCH_POLL_MAX_ATTEMPTS; i += 1) {
+      for (let i = 0; i < BATCH_POLL_MAX_ATTEMPTS; ) {
         const elapsedMin = ((i * BATCH_POLL_INTERVAL_MS) / 60000).toFixed(1);
         setStatus(
           `회의 내용 정리 중… (${i + 1}/${BATCH_POLL_MAX_ATTEMPTS}, ${elapsedMin}분)`,
         );
-        const poll = await fetch(jobUrl, { cache: "no-store", credentials: "same-origin" });
+        let poll: Response;
+        try {
+          poll = await fetch(jobUrl, { cache: "no-store", credentials: "same-origin" });
+        } catch (err) {
+          if (isNetworkFailure(err)) {
+            setStatus("네트워크가 끊겼습니다. 다시 연결되면 변환 상태를 확인합니다.");
+            await waitForNetwork();
+            continue;
+          }
+          throw err;
+        }
         result = (await poll.json().catch(() => ({}))) as typeof result;
         if (!poll.ok && !result.status) {
+          if (poll.status >= 500 || poll.status === 408 || poll.status === 429) {
+            setStatus("서버 연결이 불안정합니다. 변환 상태를 다시 확인합니다…");
+            await waitMs(BATCH_POLL_INTERVAL_MS);
+            continue;
+          }
           throw new Error(
             result.detail || result.error || `작업 조회 실패 (HTTP ${poll.status})`,
           );
         }
+        const offset =
+          result.segmentOffset != null && Number.isFinite(result.segmentOffset)
+            ? Number(result.segmentOffset)
+            : segmentOffset;
         if (result.status === "COMPLETED") {
-          applyCompletedBatch(result, segmentOffset);
+          applyCompletedBatch(result, offset, { jobName });
           pcmChunksRef.current = [];
           setHasRecordedAudio(false);
           return result;
@@ -311,17 +408,17 @@ export function useMeetingLog(userId: string | null) {
           persistPendingJob(null);
           throw new Error(result.error || "배치 변환이 실패했습니다.");
         }
-        await new Promise((resolve) => window.setTimeout(resolve, BATCH_POLL_INTERVAL_MS));
+        i += 1;
+        await waitMs(BATCH_POLL_INTERVAL_MS);
       }
 
-      // Keep pending so the user can resume via recover UX.
       persistPendingJob({
         jobName,
         segmentOffset,
         startedAt: Date.now() - BATCH_POLL_MAX_MS,
       });
       throw new Error(
-        "배치 변환이 15분 안에 끝나지 않았습니다. '변환 결과 불러오기'로 이어서 확인할 수 있습니다.",
+        "배치 변환이 15분 안에 끝나지 않았습니다. 네트워크가 돌아오면 자동으로 다시 확인합니다.",
       );
     },
     [applyCompletedBatch, persistPendingJob],
@@ -570,7 +667,15 @@ export function useMeetingLog(userId: string | null) {
     try {
       const wav = encodeWav(chunks);
       const uploadUrl = `${apiUploadUrl}?size=${wav.size}`;
-      const signedRes = await fetch(uploadUrl, { cache: "no-store", credentials: "same-origin" });
+      let signedRes: Response;
+      try {
+        signedRes = await fetch(uploadUrl, { cache: "no-store", credentials: "same-origin" });
+      } catch (err) {
+        if (isNetworkFailure(err)) {
+          throw Object.assign(new Error("NETWORK"), { cause: err });
+        }
+        throw err;
+      }
       const signed = (await signedRes.json().catch(() => ({}))) as {
         uploadUrl?: string;
         key?: string;
@@ -580,27 +685,44 @@ export function useMeetingLog(userId: string | null) {
       if (!signedRes.ok || !signed.uploadUrl || !signed.key) {
         throw new Error(signed.detail || signed.error || "upload-url 응답이 비어 있습니다.");
       }
-      const put = await fetch(signed.uploadUrl, {
-        method: "PUT",
-        headers: { "Content-Type": "audio/wav" },
-        body: wav,
-      });
+      let put: Response;
+      try {
+        put = await fetch(signed.uploadUrl, {
+          method: "PUT",
+          headers: { "Content-Type": "audio/wav" },
+          body: wav,
+        });
+      } catch (err) {
+        if (isNetworkFailure(err)) {
+          throw Object.assign(new Error("NETWORK"), { cause: err });
+        }
+        throw err;
+      }
       if (!put.ok) {
         throw new Error(`S3 업로드 실패 (HTTP ${put.status})`);
       }
 
       setStatus("배치 Transcribe 작업을 시작하는 중…");
-      const startedRes = await fetch(apiBatchUrl, {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ key: signed.key }),
-      });
+      let startedRes: Response;
+      try {
+        startedRes = await fetch(apiBatchUrl, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ key: signed.key, segmentOffset }),
+        });
+      } catch (err) {
+        if (isNetworkFailure(err)) {
+          throw Object.assign(new Error("NETWORK"), { cause: err });
+        }
+        throw err;
+      }
       const started = (await startedRes.json().catch(() => ({}))) as {
         jobName?: string;
         detail?: string;
         error?: string;
         status?: string;
+        segmentOffset?: number;
       };
       if (!startedRes.ok || !started.jobName) {
         throw new Error(started.detail || started.error || "작업을 시작하지 못했습니다.");
@@ -608,37 +730,194 @@ export function useMeetingLog(userId: string | null) {
 
       persistPendingJob({
         jobName: started.jobName,
-        segmentOffset,
+        segmentOffset:
+          started.segmentOffset != null && Number.isFinite(started.segmentOffset)
+            ? Number(started.segmentOffset)
+            : segmentOffset,
         startedAt: Date.now(),
         key: signed.key,
       });
-      await pollBatchJobUntilDone(started.jobName, segmentOffset);
+      await pollBatchJobUntilDone(
+        started.jobName,
+        started.segmentOffset != null && Number.isFinite(started.segmentOffset)
+          ? Number(started.segmentOffset)
+          : segmentOffset,
+      );
     } catch (err) {
       console.error(err);
       const raw = String(err instanceof Error ? err.message : err || "");
-      setStatus(
-        raw === "Failed to fetch"
-          ? "배치 변환 요청이 네트워크/CORS에서 막혔습니다. 새로고침 후 다시 시도하세요."
-          : raw || "배치 변환 중 오류가 났습니다.",
-      );
+      if (raw === "NETWORK" || isNetworkFailure(err)) {
+        setHasRecordedAudio(recordedSeconds(pcmChunksRef.current) >= 1);
+        setStatus(
+          pendingJobRef.current?.jobName
+            ? "네트워크가 끊겼습니다. 다시 연결되면 변환 상태를 확인합니다."
+            : "네트워크가 끊겼습니다. 다시 연결되면 녹음 변환을 다시 시작합니다.",
+        );
+      } else {
+        setStatus(raw || "배치 변환 중 오류가 났습니다.");
+      }
     } finally {
       setBatchBusy(false);
     }
   }, [persistPendingJob, pollBatchJobUntilDone, userId]);
 
   const resumePendingJob = useCallback(async () => {
-    if (!pendingJob?.jobName || batchBusyRef.current || recoverBusy) return;
+    const job = pendingJobRef.current;
+    if (!job?.jobName || batchBusyRef.current || recoverBusy) return;
     setBatchBusy(true);
     try {
-      await pollBatchJobUntilDone(pendingJob.jobName, pendingJob.segmentOffset || 0);
+      await pollBatchJobUntilDone(job.jobName, job.segmentOffset || 0);
     } catch (err) {
       console.error(err);
       const raw = String(err instanceof Error ? err.message : err || "");
-      setStatus(raw || "대기 중이던 변환을 불러오지 못했습니다.");
+      if (isNetworkFailure(err)) {
+        setStatus("네트워크가 끊겼습니다. 다시 연결되면 변환 상태를 확인합니다.");
+      } else {
+        setStatus(raw || "대기 중이던 변환을 불러오지 못했습니다.");
+      }
     } finally {
       setBatchBusy(false);
     }
-  }, [pendingJob, pollBatchJobUntilDone, recoverBusy]);
+  }, [pollBatchJobUntilDone, recoverBusy]);
+
+  const syncServerJobs = useCallback(async () => {
+    if (!userId || syncBusyRef.current || listeningRef.current || wantListenRef.current) {
+      return;
+    }
+    if (batchBusyRef.current) return;
+    syncBusyRef.current = true;
+    try {
+      const url = `${MEETING_LOG_CONFIG.apiBatchJobsUrl}?limit=20`;
+      let res: Response;
+      try {
+        res = await fetch(url, { cache: "no-store", credentials: "same-origin" });
+      } catch (err) {
+        if (isNetworkFailure(err)) {
+          setStatus("네트워크가 끊겼습니다. 다시 연결되면 변환 상태를 확인합니다.");
+          return;
+        }
+        throw err;
+      }
+      const data = (await res.json().catch(() => ({}))) as {
+        jobs?: RecoverableBatchJob[];
+        detail?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.detail || data.error || `목록 조회 실패 (HTTP ${res.status})`);
+      }
+      const jobs = (Array.isArray(data.jobs) ? data.jobs : []).filter((job) => {
+        if (!clearedAtRef.current) return true;
+        const created = job.createdAt ? Date.parse(job.createdAt) : NaN;
+        return Number.isFinite(created) ? created >= clearedAtRef.current : false;
+      });
+      const active = jobs.find(
+        (job) => job.status === "IN_PROGRESS" || job.status === "QUEUED",
+      );
+      if (active?.jobName) {
+        persistPendingJob({
+          jobName: active.jobName,
+          segmentOffset:
+            active.segmentOffset != null && Number.isFinite(active.segmentOffset)
+              ? Number(active.segmentOffset)
+              : pendingJobRef.current?.segmentOffset || 0,
+          startedAt: pendingJobRef.current?.startedAt || Date.now(),
+          key: active.audioKey || pendingJobRef.current?.key,
+        });
+        setBatchBusy(true);
+        try {
+          await pollBatchJobUntilDone(
+            active.jobName,
+            active.segmentOffset != null && Number.isFinite(active.segmentOffset)
+              ? Number(active.segmentOffset)
+              : pendingJobRef.current?.segmentOffset || 0,
+          );
+        } finally {
+          setBatchBusy(false);
+        }
+        return;
+      }
+
+      const pendingName = pendingJobRef.current?.jobName;
+      const completed =
+        (pendingName
+          ? jobs.find((job) => job.jobName === pendingName && job.status === "COMPLETED")
+          : null) ||
+        jobs.find(
+          (job) =>
+            job.status === "COMPLETED" &&
+            !appliedJobNamesRef.current.includes(job.jobName) &&
+            pendingName === job.jobName,
+        );
+      const targetName = completed?.jobName || pendingName;
+      if (targetName && !appliedJobNamesRef.current.includes(targetName)) {
+        const jobUrl = `${MEETING_LOG_CONFIG.apiBatchJobUrl.replace(/\/$/, "")}/${encodeURIComponent(targetName)}`;
+        const jobRes = await fetch(jobUrl, { cache: "no-store", credentials: "same-origin" });
+        const result = (await jobRes.json().catch(() => ({}))) as {
+          status?: string;
+          detail?: string;
+          error?: string;
+          entries?: BatchEntry[];
+          segmentOffset?: number;
+        };
+        if (result.status === "COMPLETED") {
+          const offset =
+            result.segmentOffset != null && Number.isFinite(result.segmentOffset)
+              ? Number(result.segmentOffset)
+              : pendingJobRef.current?.segmentOffset || 0;
+          applyCompletedBatch(result, offset, { jobName: targetName });
+          pcmChunksRef.current = [];
+          setHasRecordedAudio(false);
+          return;
+        }
+        if (result.status === "FAILED") {
+          persistPendingJob(null);
+          setStatus(result.error || "배치 변환이 실패했습니다.");
+          return;
+        }
+        if (result.status === "IN_PROGRESS" || result.status === "QUEUED") {
+          persistPendingJob({
+            jobName: targetName,
+            segmentOffset:
+              result.segmentOffset != null && Number.isFinite(result.segmentOffset)
+                ? Number(result.segmentOffset)
+                : pendingJobRef.current?.segmentOffset || 0,
+            startedAt: pendingJobRef.current?.startedAt || Date.now(),
+          });
+          setBatchBusy(true);
+          try {
+            await pollBatchJobUntilDone(
+              targetName,
+              pendingJobRef.current?.segmentOffset || 0,
+            );
+          } finally {
+            setBatchBusy(false);
+          }
+          return;
+        }
+      }
+
+      if (
+        !pendingJobRef.current?.jobName &&
+        recordedSeconds(pcmChunksRef.current) >= 1
+      ) {
+        await runBatchTranscribe();
+      }
+    } catch (err) {
+      console.error(err);
+      if (isNetworkFailure(err)) {
+        setStatus("네트워크가 끊겼습니다. 다시 연결되면 변환 상태를 확인합니다.");
+      }
+    } finally {
+      syncBusyRef.current = false;
+    }
+  }, [
+    applyCompletedBatch,
+    persistPendingJob,
+    pollBatchJobUntilDone,
+    runBatchTranscribe,
+    userId,
+  ]);
 
   const loadRecoverableJobs = useCallback(async () => {
     if (!userId) {
@@ -688,6 +967,7 @@ export function useMeetingLog(userId: string | null) {
           error?: string;
           entries?: BatchEntry[];
           createdAt?: string;
+          segmentOffset?: number;
         };
         if (!res.ok && !result.status) {
           throw new Error(
@@ -697,11 +977,19 @@ export function useMeetingLog(userId: string | null) {
         if (result.status === "IN_PROGRESS" || result.status === "QUEUED") {
           persistPendingJob({
             jobName,
-            segmentOffset: 0,
+            segmentOffset:
+              result.segmentOffset != null && Number.isFinite(result.segmentOffset)
+                ? Number(result.segmentOffset)
+                : 0,
             startedAt: Date.now(),
           });
           setStatus("아직 변환 중입니다. 이어서 확인합니다…");
-          await pollBatchJobUntilDone(jobName, 0);
+          await pollBatchJobUntilDone(
+            jobName,
+            result.segmentOffset != null && Number.isFinite(result.segmentOffset)
+              ? Number(result.segmentOffset)
+              : 0,
+          );
           return;
         }
         if (result.status === "FAILED") {
@@ -717,7 +1005,16 @@ export function useMeetingLog(userId: string | null) {
             recordedAtRef.current = created;
           }
         }
-        applyCompletedBatch(result, 0, { replace: opts?.replace === true });
+        applyCompletedBatch(
+          result,
+          result.segmentOffset != null && Number.isFinite(result.segmentOffset)
+            ? Number(result.segmentOffset)
+            : 0,
+          {
+            replace: opts?.replace === true,
+            jobName,
+          },
+        );
         setRecoverOpen(false);
       } catch (err) {
         console.error(err);
@@ -956,6 +1253,15 @@ export function useMeetingLog(userId: string | null) {
     setEntries([]);
     setBatchEntries([]);
     persistPendingJob(null);
+    setAppliedJobNames([]);
+    clearedAtRef.current = Date.now();
+    if (userId) {
+      try {
+        localStorage.setItem(meetingClearedAtStorageKey(userId), String(clearedAtRef.current));
+      } catch {
+        /* ignore */
+      }
+    }
     setRecoverJobs([]);
     setRecoverOpen(false);
     seenFinalIdsRef.current.clear();
@@ -970,7 +1276,7 @@ export function useMeetingLog(userId: string | null) {
     setTitle(DEFAULT_MEETING_TITLE);
     setStatus("기록을 지웠습니다. 마이크를 눌러 다시 시작하세요.");
     return true;
-  }, [batchEntries.length, pendingJob, persistPendingJob]);
+  }, [batchEntries.length, pendingJob, persistPendingJob, userId]);
 
   /** Download the full meeting recording (all segments) as a WAV file. */
   const downloadAudio = useCallback(() => {
@@ -1013,6 +1319,40 @@ export function useMeetingLog(userId: string | null) {
       setStatus("복사에 실패했습니다. 브라우저 클립보드 권한을 확인해 주세요.");
     }
   }, [batchEntries, entries, view]);
+
+  syncServerJobsRef.current = syncServerJobs;
+
+  useEffect(() => {
+    if (!userId || hydratedUserId !== userId) return;
+    void syncServerJobsRef.current();
+  }, [userId, hydratedUserId]);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === "visible" && wantListenRef.current) {
+        void requestWakeLock();
+      }
+      if (document.visibilityState === "visible") {
+        void syncServerJobsRef.current();
+      }
+    };
+    const onOnline = () => {
+      void syncServerJobsRef.current();
+    };
+    const onOffline = () => {
+      if (batchBusyRef.current || pendingJobRef.current?.jobName) {
+        setStatus("네트워크가 끊겼습니다. 다시 연결되면 변환 상태를 확인합니다.");
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, [requestWakeLock]);
 
   useEffect(() => {
     const onVisibility = () => {
@@ -1066,6 +1406,7 @@ export function useMeetingLog(userId: string | null) {
     stopListening,
     runBatchTranscribe,
     resumePendingJob,
+    syncServerJobs,
     loadRecoverableJobs,
     importRecoverableJob,
     cycleSpeaker,

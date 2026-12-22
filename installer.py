@@ -1418,6 +1418,15 @@ def main(argv: Optional[list[str]] = None) -> int:
     cfg["dynamodb_table"] = note_store.table_name()
     save_config(cfg)
 
+    logger.info("[0.45/7] Meeting-log Lambda (DynamoDB job status + reconnect)")
+    meeting_log_deploy = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "deploy_meeting_log.py")],
+        cwd=str(ROOT),
+        check=False,
+    )
+    if meeting_log_deploy.returncode != 0:
+        raise RuntimeError("meeting-log Lambda deploy failed")
+
     logger.info("[0.5/7] S3 Files app-data storage (ECS /mnt/app-data)")
     ecs_task_role = f"role-ecs-task-for-{PROJECT}-{region}"
     provisioner = S3FilesAppDataProvisioner(

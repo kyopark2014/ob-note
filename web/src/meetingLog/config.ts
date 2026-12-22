@@ -51,3 +51,11 @@ export function meetingBatchStorageKey(userId: string): string {
 export function meetingPendingJobStorageKey(userId: string): string {
   return `ob-note:meeting-log-pending-job-v1:${userId}`;
 }
+
+export function meetingAppliedJobsStorageKey(userId: string): string {
+  return `ob-note:meeting-log-applied-jobs-v1:${userId}`;
+}
+
+export function meetingClearedAtStorageKey(userId: string): string {
+  return `ob-note:meeting-log-cleared-at-v1:${userId}`;
+}
