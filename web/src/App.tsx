@@ -2628,8 +2628,8 @@ export default function App() {
 
         if (selectedFolder === fromPath || selectedFolder?.startsWith(fromPath + "/")) {
           setSelectedFolder(selectedFolder === fromPath ? to : rewrite(selectedFolder!));
-        } else if (toParentPath) {
-          setSelectedFolder(toParentPath);
+        } else {
+          setSelectedFolder(to);
         }
 
         setTabs((prev) =>
