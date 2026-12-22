@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { encodeWav, floatTo16BitPcm, recordedSeconds } from "./audio";
+import { concatPcm, encodeWav, floatTo16BitPcm, recordedSeconds } from "./audio";
+import {
+  clearMeetingAudio,
+  loadMeetingAudio,
+  saveMeetingAudio,
+} from "./audioStore";
 import {
   BATCH_POLL_INTERVAL_MS,
   BATCH_POLL_MAX_ATTEMPTS,
@@ -129,6 +134,16 @@ export function useMeetingLog(userId: string | null) {
   const syncBusyRef = useRef(false);
   const clearedAtRef = useRef(0);
   const syncServerJobsRef = useRef<() => Promise<void>>(async () => {});
+  const reconnectStreamRef = useRef<() => Promise<void>>(async () => {});
+  const persistMeetingAudioRef = useRef<(needsBatch: boolean) => Promise<void>>(
+    async () => {},
+  );
+  const reconnectBusyRef = useRef(false);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const persistTimerRef = useRef<number | null>(null);
+  const persistNeedsBatchRef = useRef(false);
+  const intentionalSocketCloseRef = useRef(false);
+  const hydratedUserIdRef = useRef<string | null>(null);
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
 
   autoSpeakerRef.current = autoSpeaker;
@@ -153,6 +168,15 @@ export function useMeetingLog(userId: string | null) {
     }
 
     wantListenRef.current = false;
+    reconnectBusyRef.current = false;
+    if (reconnectTimerRef.current != null) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    if (persistTimerRef.current != null) {
+      window.clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+    }
     setListening(false);
     setInterim(null);
     // Tear down any in-flight capture without auto-batch for the previous user.
@@ -187,6 +211,9 @@ export function useMeetingLog(userId: string | null) {
     }
     socketRef.current = null;
 
+    hydratedUserIdRef.current = null;
+    setHydratedUserId(null);
+
     if (!userId) {
       setEntries([]);
       setBatchEntries([]);
@@ -214,7 +241,6 @@ export function useMeetingLog(userId: string | null) {
       setHasDownloadableAudio(false);
       sessionOffsetRef.current = 0;
       pendingBatchOffsetRef.current = 0;
-      setHydratedUserId(null);
       return;
     }
 
@@ -270,7 +296,40 @@ export function useMeetingLog(userId: string | null) {
     setHasDownloadableAudio(false);
     sessionOffsetRef.current = 0;
     pendingBatchOffsetRef.current = 0;
-    setHydratedUserId(userId);
+    let cancelled = false;
+    void loadMeetingAudio(userId)
+      .then((saved) => {
+        if (cancelled || !saved) return;
+        if (saved.segment.byteLength) {
+          pcmChunksRef.current = [saved.segment];
+          setHasRecordedAudio(recordedSeconds(pcmChunksRef.current) >= 1);
+        }
+        if (saved.all.byteLength) {
+          allPcmChunksRef.current = [saved.all];
+          setHasDownloadableAudio(recordedSeconds(allPcmChunksRef.current) >= 1);
+        }
+        sessionOffsetRef.current = saved.sessionOffset;
+        pendingBatchOffsetRef.current = saved.pendingBatchOffset;
+        if (recordedSeconds(pcmChunksRef.current) >= 1) {
+          setStatus(
+            saved.needsBatch
+              ? "저장된 녹음을 확인했습니다. 변환을 이어서 진행합니다."
+              : "저장된 녹음을 확인했습니다. 네트워크가 연결되면 마지막 입력까지 변환합니다.",
+          );
+        }
+      })
+      .catch((err) => {
+        console.error(err);
+      })
+      .finally(() => {
+        if (!cancelled) {
+          hydratedUserIdRef.current = userId;
+          setHydratedUserId(userId);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [userId]);
 
   useEffect(() => {
@@ -304,6 +363,58 @@ export function useMeetingLog(userId: string | null) {
   const persistPendingJob = useCallback((job: PendingBatchJob | null) => {
     setPendingJob(job);
   }, []);
+
+  const persistMeetingAudio = useCallback(
+    async (needsBatch: boolean) => {
+      if (!userId) return;
+      persistNeedsBatchRef.current = needsBatch;
+      const segment = concatPcm(pcmChunksRef.current);
+      const all = concatPcm(allPcmChunksRef.current);
+      if (!segment.byteLength && !all.byteLength) {
+        try {
+          await clearMeetingAudio(userId);
+        } catch (err) {
+          console.error(err);
+        }
+        return;
+      }
+      try {
+        await saveMeetingAudio({
+          userId,
+          segment,
+          all,
+          sessionOffset: sessionOffsetRef.current,
+          pendingBatchOffset: pendingBatchOffsetRef.current,
+          needsBatch,
+          updatedAt: Date.now(),
+        });
+      } catch (err) {
+        console.error(err);
+      }
+    },
+    [userId],
+  );
+
+  persistMeetingAudioRef.current = persistMeetingAudio;
+
+  const clearPersistTimer = useCallback(() => {
+    if (persistTimerRef.current == null) return;
+    window.clearTimeout(persistTimerRef.current);
+    persistTimerRef.current = null;
+  }, []);
+
+  const schedulePersistMeetingAudio = useCallback(
+    (needsBatch: boolean) => {
+      persistNeedsBatchRef.current = needsBatch;
+      // Throttle, do not debounce: audio callbacks fire continuously while recording.
+      if (persistTimerRef.current != null) return;
+      persistTimerRef.current = window.setTimeout(() => {
+        persistTimerRef.current = null;
+        void persistMeetingAudioRef.current(persistNeedsBatchRef.current);
+      }, 1500);
+    },
+    [],
+  );
 
   const rememberAppliedJob = useCallback((jobName?: string) => {
     const name = String(jobName || "").trim();
@@ -402,6 +513,7 @@ export function useMeetingLog(userId: string | null) {
           applyCompletedBatch(result, offset, { jobName });
           pcmChunksRef.current = [];
           setHasRecordedAudio(false);
+          void persistMeetingAudioRef.current(false);
           return result;
         }
         if (result.status === "FAILED") {
@@ -590,6 +702,7 @@ export function useMeetingLog(userId: string | null) {
     const socket = socketRef.current;
     socketRef.current = null;
     if (!socket) return;
+    intentionalSocketCloseRef.current = true;
     try {
       if (socket.readyState === WebSocket.OPEN) {
         socket.send(encodeAudioEvent(new Uint8Array(0)));
@@ -604,6 +717,12 @@ export function useMeetingLog(userId: string | null) {
     }
   }, []);
 
+  const clearReconnectTimer = useCallback(() => {
+    if (reconnectTimerRef.current == null) return;
+    window.clearTimeout(reconnectTimerRef.current);
+    reconnectTimerRef.current = null;
+  }, []);
+
   const sendPcm = useCallback((pcm: Uint8Array) => {
     const socket = socketRef.current;
     if (!socket || socket.readyState !== WebSocket.OPEN) return;
@@ -611,10 +730,16 @@ export function useMeetingLog(userId: string | null) {
     socket.send(encodeAudioEvent(pcm));
   }, []);
 
-  const startAudioCapture = useCallback(async () => {
+  const startAudioCapture = useCallback(async (opts?: { resetSegment?: boolean }) => {
+    const resetSegment = opts?.resetSegment !== false;
+    if (processorRef.current && mediaStreamRef.current && audioCtxRef.current) {
+      return;
+    }
     // Each mic-on starts a fresh audio segment (do not concatenate pause gaps).
-    pcmChunksRef.current = [];
-    setHasRecordedAudio(false);
+    if (resetSegment) {
+      pcmChunksRef.current = [];
+      setHasRecordedAudio(false);
+    }
     const mediaStream = await navigator.mediaDevices.getUserMedia({
       audio: {
         echoCancellation: true,
@@ -639,11 +764,12 @@ export function useMeetingLog(userId: string | null) {
       pcmChunksRef.current.push(pcm);
       allPcmChunksRef.current.push(pcm);
       sendPcm(pcm);
+      schedulePersistMeetingAudio(false);
     };
     source.connect(processor);
     processor.connect(mute);
     mute.connect(audioCtx.destination);
-  }, [sendPcm]);
+  }, [schedulePersistMeetingAudio, sendPcm]);
 
   const runBatchTranscribe = useCallback(async () => {
     if (batchBusyRef.current || wantListenRef.current) return;
@@ -868,6 +994,7 @@ export function useMeetingLog(userId: string | null) {
           applyCompletedBatch(result, offset, { jobName: targetName });
           pcmChunksRef.current = [];
           setHasRecordedAudio(false);
+          void persistMeetingAudioRef.current(false);
           return;
         }
         if (result.status === "FAILED") {
@@ -1061,6 +1188,9 @@ export function useMeetingLog(userId: string | null) {
       const silent = opts?.silent ?? false;
       const autoBatch = opts?.autoBatch ?? true;
       wantListenRef.current = false;
+      reconnectBusyRef.current = false;
+      clearReconnectTimer();
+      clearPersistTimer();
       setListening(false);
       void releaseWakeLock();
       stopAudioCapture();
@@ -1072,84 +1202,54 @@ export function useMeetingLog(userId: string | null) {
         setHasDownloadableAudio(true);
       }
       pendingBatchOffsetRef.current = sessionOffsetRef.current;
+      void persistMeetingAudioRef.current(autoBatch && ready);
+      const offline = typeof navigator !== "undefined" && navigator.onLine === false;
       if (!silent) {
         const extra = ready
-          ? " 이번 녹음을 배치 변환합니다."
+          ? offline
+            ? " 네트워크가 돌아오면 마지막 녹음까지 변환합니다."
+            : " 이번 녹음을 배치 변환합니다."
           : "";
         setStatus(
           entriesRef.current.length
             ? `기록을 중지했습니다.${extra}`
             : "마이크를 눌러 기록을 시작하세요.",
         );
+      } else if (autoBatch && ready && offline) {
+        setStatus("네트워크가 끊겼습니다. 다시 연결되면 마지막 녹음까지 변환합니다.");
       }
-      if (autoBatch && ready && !batchBusyRef.current) {
+      if (autoBatch && ready && !batchBusyRef.current && !offline) {
         void runBatchTranscribe();
       }
     },
-    [closeSocket, releaseWakeLock, runBatchTranscribe, stopAudioCapture],
+    [clearPersistTimer, clearReconnectTimer, closeSocket, releaseWakeLock, runBatchTranscribe, stopAudioCapture],
   );
 
-  const startListening = useCallback(async () => {
-    if (!window.isSecureContext) {
-      setStatus("마이크는 localhost 또는 HTTPS에서만 사용할 수 있습니다.");
-      return;
-    }
-    if (!MEETING_LOG_CONFIG.apiStreamUrl) {
-      setStatus("Amazon Transcribe API 설정이 없습니다.");
-      return;
-    }
+  const scheduleReconnect = useCallback(() => {
+    if (!wantListenRef.current) return;
+    clearReconnectTimer();
+    reconnectTimerRef.current = window.setTimeout(() => {
+      reconnectTimerRef.current = null;
+      void reconnectStreamRef.current();
+    }, 1500);
+  }, [clearReconnectTimer]);
 
-    wantListenRef.current = true;
+  const handleStreamDrop = useCallback(() => {
+    if (!wantListenRef.current) return;
+    setInterim(null);
     setListening(true);
-    setView("live");
-    setCanSaveVault(false);
-    seenFinalIdsRef.current.clear();
-    void requestWakeLock();
-
-    // Fresh audio each time; keep prior transcript text and meeting clock.
-    const continuing =
-      entriesRef.current.length > 0 || batchEntriesRef.current.length > 0;
-
-    if (!continuing) {
-      const now = new Date();
-      setRecordedAt(now);
-      recordedAtRef.current = now;
-      sessionOffsetRef.current = 0;
-    } else {
-      sessionOffsetRef.current = Math.max(
-        0,
-        (Date.now() - recordedAtRef.current.getTime()) / 1000,
-      );
-    }
-
     setStatus(
-      continuing
-        ? "새 녹음을 시작합니다. 이전 대화 텍스트는 유지됩니다…"
-        : "Transcribe 스트림을 준비하는 중…",
+      "네트워크가 끊겼습니다. 녹음은 계속되며, 다시 연결되면 마지막 입력까지 변환합니다.",
     );
+    void persistMeetingAudioRef.current(false);
+    scheduleReconnect();
+  }, [scheduleReconnect]);
 
-    try {
-      const res = await fetch(MEETING_LOG_CONFIG.apiStreamUrl, { cache: "no-store", credentials: "same-origin" });
-      const data = (await res.json().catch(() => ({}))) as {
-        url?: string;
-        detail?: string;
-        error?: string;
-      };
-      if (!res.ok) {
-        throw new Error(data.detail || data.error || `stream-url 실패 (HTTP ${res.status})`);
-      }
-      if (!data.url) {
-        throw new Error("stream-url 응답에 WebSocket 주소가 없습니다.");
-      }
-      if (!wantListenRef.current) return;
-
-      await startAudioCapture();
-      if (!wantListenRef.current) {
-        stopAudioCapture();
-        return;
-      }
-
-      const socket = new WebSocket(data.url);
+  const openTranscribeSocket = useCallback(
+    (url: string) => {
+      closeSocket();
+      intentionalSocketCloseRef.current = false;
+      const socket = new WebSocket(url);
       socket.binaryType = "arraybuffer";
       socketRef.current = socket;
       socket.onopen = () => {
@@ -1187,32 +1287,160 @@ export function useMeetingLog(userId: string | null) {
       };
       socket.onerror = () => {
         if (!wantListenRef.current) return;
-        setStatus("Transcribe WebSocket 연결 오류가 발생했습니다.");
+        setStatus("Transcribe 연결이 불안정합니다. 녹음은 계속 저장합니다.");
       };
       socket.onclose = () => {
-        socketRef.current = null;
-        if (!wantListenRef.current) return;
-        setStatus("Transcribe 세션이 끝났습니다.");
-        stopListening({ silent: true, autoBatch: true });
+        if (socketRef.current && socketRef.current !== socket) return;
+        if (socketRef.current === socket) socketRef.current = null;
+        const intentional = intentionalSocketCloseRef.current;
+        intentionalSocketCloseRef.current = false;
+        if (intentional || !wantListenRef.current) return;
+        handleStreamDrop();
       };
+    },
+    [closeSocket, handleStreamDrop, handleTranscriptPayload, stopListening],
+  );
+
+  const reconnectStream = useCallback(async () => {
+    if (!wantListenRef.current || reconnectBusyRef.current) return;
+    if (socketRef.current && socketRef.current.readyState === WebSocket.OPEN) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      scheduleReconnect();
+      return;
+    }
+    reconnectBusyRef.current = true;
+    try {
+      const res = await fetch(MEETING_LOG_CONFIG.apiStreamUrl, {
+        cache: "no-store",
+        credentials: "same-origin",
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        url?: string;
+        detail?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.url) {
+        throw new Error(data.detail || data.error || "stream-url 재연결 실패");
+      }
+      if (!wantListenRef.current) return;
+      if (!processorRef.current) {
+        await startAudioCapture({ resetSegment: false });
+      }
+      if (!wantListenRef.current) return;
+      openTranscribeSocket(data.url);
+      setStatus("네트워크가 다시 연결되었습니다. 실시간 기록을 재개합니다.");
     } catch (err) {
       console.error(err);
-      stopListening({ silent: true, autoBatch: false });
+      if (wantListenRef.current) {
+        setStatus(
+          "네트워크가 끊겼습니다. 녹음은 계속되며, 다시 연결되면 마지막 입력까지 변환합니다.",
+        );
+        scheduleReconnect();
+      }
+    } finally {
+      reconnectBusyRef.current = false;
+    }
+  }, [openTranscribeSocket, scheduleReconnect, startAudioCapture]);
+
+  reconnectStreamRef.current = reconnectStream;
+
+  const startListening = useCallback(async () => {
+    if (!window.isSecureContext) {
+      setStatus("마이크는 localhost 또는 HTTPS에서만 사용할 수 있습니다.");
+      return;
+    }
+    if (!userId || hydratedUserIdRef.current !== userId) {
+      setStatus("회의 기록을 불러오는 중…");
+      return;
+    }
+    if (!MEETING_LOG_CONFIG.apiStreamUrl) {
+      setStatus("Amazon Transcribe API 설정이 없습니다.");
+      return;
+    }
+    if (recordedSeconds(pcmChunksRef.current) >= 1) {
+      setStatus("이전 녹음을 먼저 변환합니다.");
+      await runBatchTranscribe();
+      if (recordedSeconds(pcmChunksRef.current) >= 1) {
+        setStatus("이전 녹음 변환이 끝난 뒤 다시 시작할 수 있습니다.");
+        return;
+      }
+    }
+
+    wantListenRef.current = true;
+    setListening(true);
+    setView("live");
+    setCanSaveVault(false);
+    seenFinalIdsRef.current.clear();
+    void requestWakeLock();
+
+    // Fresh audio each time; keep prior transcript text and meeting clock.
+    const continuing =
+      entriesRef.current.length > 0 || batchEntriesRef.current.length > 0;
+
+    if (!continuing) {
+      const now = new Date();
+      setRecordedAt(now);
+      recordedAtRef.current = now;
+      sessionOffsetRef.current = 0;
+    } else {
+      sessionOffsetRef.current = Math.max(
+        0,
+        (Date.now() - recordedAtRef.current.getTime()) / 1000,
+      );
+    }
+
+    setStatus(
+      continuing
+        ? "새 녹음을 시작합니다. 이전 대화 텍스트는 유지됩니다…"
+        : "Transcribe 스트림을 준비하는 중…",
+    );
+
+    try {
+      await startAudioCapture({ resetSegment: true });
+      if (!wantListenRef.current) {
+        stopAudioCapture();
+        return;
+      }
+
+      const res = await fetch(MEETING_LOG_CONFIG.apiStreamUrl, { cache: "no-store", credentials: "same-origin" });
+      const data = (await res.json().catch(() => ({}))) as {
+        url?: string;
+        detail?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.detail || data.error || `stream-url 실패 (HTTP ${res.status})`);
+      }
+      if (!data.url) {
+        throw new Error("stream-url 응답에 WebSocket 주소가 없습니다.");
+      }
+      if (!wantListenRef.current) return;
+      openTranscribeSocket(data.url);
+    } catch (err) {
+      console.error(err);
       const message = err instanceof Error ? err.message : "음성 인식을 시작하지 못했습니다.";
       const name = err instanceof Error ? err.name : "";
       if (/NotAllowedError|PermissionDenied/i.test(String(name || message))) {
+        stopListening({ silent: true, autoBatch: false });
         setStatus("마이크 권한이 필요합니다. 브라우저에서 허용해 주세요.");
         return;
       }
+      if (isNetworkFailure(err) && wantListenRef.current && processorRef.current) {
+        handleStreamDrop();
+        return;
+      }
+      stopListening({ silent: true, autoBatch: false });
       setStatus(message);
     }
   }, [
-    closeSocket,
-    handleTranscriptPayload,
+    handleStreamDrop,
+    openTranscribeSocket,
     requestWakeLock,
     startAudioCapture,
     stopAudioCapture,
+    runBatchTranscribe,
     stopListening,
+    userId,
   ]);
 
   const toggleListening = useCallback(() => {
@@ -1269,6 +1497,7 @@ export function useMeetingLog(userId: string | null) {
     allPcmChunksRef.current = [];
     sessionOffsetRef.current = 0;
     pendingBatchOffsetRef.current = 0;
+    if (userId) void clearMeetingAudio(userId).catch((err) => console.error(err));
     setHasRecordedAudio(false);
     setHasDownloadableAudio(false);
     setCanSaveVault(false);
@@ -1337,11 +1566,27 @@ export function useMeetingLog(userId: string | null) {
       }
     };
     const onOnline = () => {
+      if (wantListenRef.current) {
+        void reconnectStreamRef.current();
+        return;
+      }
       void syncServerJobsRef.current();
     };
     const onOffline = () => {
+      if (wantListenRef.current) {
+        setStatus(
+          "네트워크가 끊겼습니다. 녹음은 계속되며, 다시 연결되면 마지막 입력까지 변환합니다.",
+        );
+        void persistMeetingAudioRef.current(false);
+        closeSocket();
+        scheduleReconnect();
+        return;
+      }
       if (batchBusyRef.current || pendingJobRef.current?.jobName) {
         setStatus("네트워크가 끊겼습니다. 다시 연결되면 변환 상태를 확인합니다.");
+      } else if (recordedSeconds(pcmChunksRef.current) >= 1) {
+        setStatus("네트워크가 끊겼습니다. 다시 연결되면 마지막 녹음까지 변환합니다.");
+        void persistMeetingAudioRef.current(true);
       }
     };
     document.addEventListener("visibilitychange", onVisibility);
@@ -1352,7 +1597,7 @@ export function useMeetingLog(userId: string | null) {
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
     };
-  }, [requestWakeLock]);
+  }, [closeSocket, requestWakeLock, scheduleReconnect]);
 
   useEffect(() => {
     const onVisibility = () => {
@@ -1361,14 +1606,21 @@ export function useMeetingLog(userId: string | null) {
       }
     };
     document.addEventListener("visibilitychange", onVisibility);
+    const onPageHide = () => {
+      void persistMeetingAudioRef.current(recordedSeconds(pcmChunksRef.current) >= 1);
+    };
+    window.addEventListener("pagehide", onPageHide);
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", onPageHide);
+      clearPersistTimer();
+      void persistMeetingAudioRef.current(recordedSeconds(pcmChunksRef.current) >= 1);
       wantListenRef.current = false;
       void releaseWakeLock();
       stopAudioCapture();
       closeSocket();
     };
-  }, [closeSocket, releaseWakeLock, requestWakeLock, stopAudioCapture]);
+  }, [clearPersistTimer, closeSocket, releaseWakeLock, requestWakeLock, stopAudioCapture]);
 
   const batchReady =
     hasRecordedAudio &&

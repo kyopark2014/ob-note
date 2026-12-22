@@ -61,3 +61,15 @@ export function recordedSeconds(chunks: Uint8Array[]): number {
   const bytes = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
   return bytes / 2 / TARGET_SAMPLE_RATE;
 }
+
+export function concatPcm(chunks: Uint8Array[]): Uint8Array {
+  let total = 0;
+  for (const chunk of chunks) total += chunk.length;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
+}

@@ -183,7 +183,8 @@ export function MeetingLogSidebar({
 
           <p className="meeting-hint">
             마이크를 누르면 실시간으로 기록합니다. 녹음이 끝나면 전체 음성을 AWS
-            Transcribe로 다시 보내 회의 내용을 정리합니다.
+            Transcribe로 다시 보내 회의 내용을 정리합니다. 녹음 중 네트워크가
+            끊겨도 음성은 계속 저장되고, 다시 연결되면 마지막 입력까지 변환합니다.
           </p>
 
           <div className="meeting-mic-wrap">
