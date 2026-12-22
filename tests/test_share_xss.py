@@ -34,6 +34,31 @@ def test_markdown_keeps_safe_formatting_and_images():
     assert "<strong>bold</strong>" in html
 
 
+def test_markdown_nests_gfm_lists_and_keeps_mermaid_source():
+    html = viewer_html.markdown_to_safe_html(
+        "- parent\n"
+        "  - child\n\n"
+        "1. ordered\n"
+        "   - nested\n\n"
+        "```mermaid\n"
+        "flowchart LR\n"
+        "  A --> B\n"
+        "```\n"
+    )
+    assert "<ul>\n<li>parent<ul>" in html.replace(" ", "")
+    assert "<ol>" in html and "<ul>" in html
+    assert 'class="language-mermaid"' in html
+    assert "flowchart LR" in html
+    assert "<br" not in html
+
+
+def test_markdown_matches_preview_line_breaks_and_strike():
+    html = viewer_html.markdown_to_safe_html("first line\nsecond line\n\n~~gone~~ and 6F~12F")
+    assert "<br" not in html
+    assert "<del>gone</del>" in html
+    assert "6F~12F" in html
+
+
 @pytest.fixture
 def vault(tmp_path, monkeypatch):
     root = tmp_path / "vault"
@@ -100,10 +125,15 @@ def _resolver(root: Path):
 def test_share_page_sanitizes_html_and_sets_csp(vault):
     r = vault.get(f"/s/{TOKEN}")
     assert r.status_code == 200
-    assert "<script" not in r.text.lower()
+    low = r.text.lower()
+    assert "<script>alert" not in low
+    assert 'src="/share-viewer.js' in r.text
+    assert low.count("<script") == 1
+    csp = r.headers["content-security-policy"]
     assert "content-security-policy" in {k.lower() for k in r.headers}
-    assert "script-src" not in r.headers["content-security-policy"]
-    assert "default-src 'none'" in r.headers["content-security-policy"]
+    assert "script-src 'self'" in csp
+    assert "unsafe-inline" not in csp.split("script-src", 1)[1].split(";", 1)[0]
+    assert "default-src 'none'" in csp
 
 
 def test_share_png_stays_inline(vault):
@@ -149,5 +179,6 @@ def test_authenticated_raw_and_view_do_not_serve_svg_inline(tmp_path, monkeypatc
 
     view_md = client.get("/api/files/view", params={"path": "note.md"})
     assert view_md.status_code == 200
-    assert "<script" not in view_md.text.lower()
+    assert "<script>alert" not in view_md.text.lower()
+    assert 'src="/share-viewer.js' in view_md.text
     assert view_md.headers["content-security-policy"] == viewer_html.VIEWER_CSP

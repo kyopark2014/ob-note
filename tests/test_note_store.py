@@ -417,3 +417,46 @@ def test_listing_falls_back_when_table_predates_the_path_index(aws):
     assert all("content" not in i for i in ns.list_items())
     assert ns.flush_outbox()["ok"]
     assert set(s3_keys(PREFIX)) == {PREFIX + "a/one.md"}
+
+
+def test_legacy_local_part_key_reads_email_prefix_object(aws):
+    ns = aws
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+    ns.put_bytes("shots/pic.png", png)
+    item = ns.get("shots/pic.png")
+    current = item["s3_key"]
+    assert current == "tester@example.com/vault/shots/pic.png"
+
+    legacy = "tester/vault/shots/pic.png"
+    ns._table().update_item(
+        Key={"pk": item["pk"], "sk": item["sk"]},
+        UpdateExpression="SET s3_key = :k",
+        ExpressionAttributeValues={":k": legacy},
+    )
+    cache = ns._cache_path("shots/pic.png", None)
+    if cache is not None and cache.is_file():
+        cache.unlink()
+
+    assert ns.read_bytes("shots/pic.png") == png
+    assert ns.materialize("shots/pic.png") is not None
+    assert ns.get("shots/pic.png")["s3_key"] == current
+
+
+def test_rewrite_moves_legacy_note_key_to_email_prefix(aws):
+    ns = aws
+    ns.put_text("legacy.md", "v1")
+    ns.flush_outbox()
+    item = ns.get("legacy.md")
+    current = item["s3_key"]
+    ns._table().update_item(
+        Key={"pk": item["pk"], "sk": item["sk"]},
+        UpdateExpression="SET s3_key = :k",
+        ExpressionAttributeValues={":k": "tester/vault/legacy.md"},
+    )
+
+    ns.put_text("legacy.md", "v2")
+    assert ns.get("legacy.md")["s3_key"] == current
+    ns.flush_outbox()
+    keys = s3_keys("tester@example.com/vault/")
+    assert keys[current] == b"v2"
+    assert ns.read_text("legacy.md") == "v2"

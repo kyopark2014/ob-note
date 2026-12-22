@@ -1,4 +1,9 @@
-"""CSP-safe HTML helpers for public markdown share pages (no inline scripts)."""
+"""HTML helpers for public markdown share pages.
+
+Note markdown is sanitized before it reaches the page. The only script is the
+first-party ``/share-viewer.js`` bundle, which draws ``mermaid`` fences the same
+way the note Preview does.
+"""
 
 from __future__ import annotations
 
@@ -259,6 +264,95 @@ def _video_suffix(ref: str) -> str:
     return Path(path).suffix.lower()
 
 
+_FENCE_OPEN_RE = re.compile(r"^([ \t]*)(`{3,}|~{3,})")
+_LIST_MARKER_RE = re.compile(r"^([ \t]*)([-*+]|\d{1,9}[.)])([ \t]+)")
+_TASK_MARKER_RE = re.compile(r"^([ \t]*[-*+][ \t]+)\[([ xX])\]([ \t]+)")
+_STRIKE_RE = re.compile(r"~~(?=\S)(.+?)(?<=\S)~~")
+
+
+def _gfm_indent_to_markdown(width: int) -> int:
+    """Python-Markdown nests lists on 4-space steps; GFM accepts 2 or 3."""
+    if width <= 0 or width % 4 == 0:
+        return width
+    return ((width + 3) // 4) * 4
+
+
+def _outside_fenced_code(text: str, line_fn: Callable[[str], str]) -> str:
+    """Apply ``line_fn`` to lines outside fenced code blocks."""
+    lines = (text or "").splitlines(keepends=True)
+    out: list[str] = []
+    fence = ""
+    for line in lines:
+        raw = line.rstrip("\r\n")
+        ending = line[len(raw) :]
+        opened = _FENCE_OPEN_RE.match(raw)
+        if opened:
+            marker = opened.group(2)
+            if not fence:
+                fence = marker
+                out.append(line)
+                continue
+            if marker[0] == fence[0] and len(marker) >= len(fence):
+                fence = ""
+                out.append(line)
+                continue
+        if fence:
+            out.append(line)
+            continue
+        out.append(line_fn(raw) + ending)
+    return "".join(out)
+
+
+def normalize_gfm_list_indent(text: str) -> str:
+    """Rewrite 2- and 3-space nested lists so the share renderer nests them.
+
+    Note Preview uses GFM, where a child item may sit two spaces under ``- ``
+    or three spaces under ``1. ``. Python-Markdown keeps those children as
+    siblings unless the indent is a multiple of four.
+    """
+
+    in_list = False
+
+    def rewrite(raw: str) -> str:
+        nonlocal in_list
+        if not raw.strip():
+            return raw
+        expanded = raw.replace("\t", "    ")
+        lead = len(expanded) - len(expanded.lstrip(" "))
+        marker = _LIST_MARKER_RE.match(expanded)
+        if marker:
+            in_list = True
+            new_lead = _gfm_indent_to_markdown(lead)
+            return (" " * new_lead) + expanded.lstrip(" ")
+        if in_list and lead > 0:
+            new_lead = _gfm_indent_to_markdown(lead)
+            return (" " * new_lead) + expanded.lstrip(" ")
+        in_list = False
+        return raw
+
+    return _outside_fenced_code(text, rewrite)
+
+
+def apply_gfm_share_markup(text: str) -> str:
+    """Match note Preview for strikethrough and task-list markers."""
+
+    def rewrite(raw: str) -> str:
+        task = _TASK_MARKER_RE.match(raw)
+        if task:
+            mark = "☑" if task.group(2).lower() == "x" else "☐"
+            raw = f"{task.group(1)}{mark}{task.group(3)}{raw[task.end():]}"
+        parts = raw.split("`")
+        rendered: list[str] = []
+        for index, part in enumerate(parts):
+            if index % 2 == 1:
+                rendered.append(part)
+            else:
+                rendered.append(_STRIKE_RE.sub(r"<del>\1</del>", part))
+        return "`".join(rendered)
+
+    return _outside_fenced_code(text, rewrite)
+
+
 def _map_outside_code(text: str, fn: Callable[[str], str]) -> str:
     pieces = (text or "").split("```")
     out: list[str] = []
@@ -325,11 +419,13 @@ def promote_video_embeds(html_body: str) -> str:
     return re.sub(r"<img\b[^>]*>", repl, html_body or "", flags=re.IGNORECASE)
 
 
-# Viewer pages ship no scripts; forbid them so a sanitizer miss still cannot
-# execute code on the app origin.
+# Note HTML stays script-free. Mermaid is drawn by the first-party share viewer.
 VIEWER_CSP = (
-    "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; "
-    "media-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+    "default-src 'none'; script-src 'self'; "
+    "style-src 'unsafe-inline' https://fonts.googleapis.com; "
+    "font-src https://fonts.gstatic.com; "
+    "img-src 'self' data:; media-src 'self'; "
+    "base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
 )
 VIEWER_HEADERS = {
     "Content-Security-Policy": VIEWER_CSP,
@@ -366,12 +462,13 @@ def sanitize_html(body: str) -> str:
 
 def markdown_to_safe_html(text: str) -> str:
     prepared = linkify_toc_in_markdown(expand_video_markdown(text or ""))
+    prepared = apply_gfm_share_markup(normalize_gfm_list_indent(prepared))
     try:
         import markdown as md_lib  # type: ignore
 
         body = md_lib.markdown(
             prepared,
-            extensions=["fenced_code", "tables", "nl2br", "sane_lists"],
+            extensions=["fenced_code", "tables", "sane_lists"],
             output_format="html5",
         )
     except Exception:
@@ -510,92 +607,172 @@ def build_mcp_note_html(
     return _rewrite_media_src_for_mcp(body)
 
 
+_VIEWER_FONT_LINKS = """
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Mona+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
+"""
+
 _MARKDOWN_BODY_CSS = """
     .markdown-body {
       background: transparent;
-      color: #e6edf3;
-      line-height: 1.6;
-      font-size: 15px;
+      color: var(--text);
+      font-family: "Mona Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans",
+        "Apple SD Gothic Neo", Helvetica, Arial, sans-serif;
+      font-size: 16px;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
     .markdown-body h1, .markdown-body h2, .markdown-body h3,
     .markdown-body h4, .markdown-body h5, .markdown-body h6 {
-      margin: 1.2em 0 0.5em;
-      font-weight: 650;
-      border-bottom: 1px solid #30363d;
-      padding-bottom: 0.3em;
+      font-weight: 600;
+      line-height: 1.25;
+      margin: 1.5rem 0 1rem;
       scroll-margin-top: 64px;
     }
-    .markdown-body p { margin: 0.75em 0; }
-    .markdown-body ul, .markdown-body ol { padding-left: 1.5em; }
+    .markdown-body h1 {
+      font-size: 2em;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 0.3em;
+    }
+    .markdown-body h2 {
+      font-size: 1.5em;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 0.3em;
+    }
+    .markdown-body h3 { font-size: 1.25em; }
+    .markdown-body h4, .markdown-body h5, .markdown-body h6 { font-size: 1rem; }
+    .markdown-body p { margin: 1em 0; }
+    .markdown-body ul, .markdown-body ol {
+      margin: 1em 0;
+      padding-left: 2em;
+    }
+    .markdown-body li + li { margin-top: 0.25em; }
+    .markdown-body li > ul, .markdown-body li > ol { margin: 0.25em 0 0; }
     .markdown-body img,
     .markdown-body video {
       max-width: 100%;
       height: auto;
       border-radius: 6px;
+      margin: 0.6em 0;
+      display: block;
     }
     .markdown-body video {
-      display: block;
-      margin: 0.6em 0;
+      width: 100%;
+      max-height: 70vh;
       background: #000;
     }
+    .markdown-body code,
+    .markdown-body pre {
+      font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+    }
     .markdown-body code {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 0.9em;
-      background: rgba(110, 118, 129, 0.2);
-      padding: 0.15em 0.4em;
-      border-radius: 4px;
+      font-size: 0.85em;
+      background: var(--bg-elevated);
+      padding: 0.2em 0.4em;
+      border-radius: 6px;
     }
     .markdown-body pre {
-      overflow-x: auto;
-      padding: 12px 14px;
-      border-radius: 8px;
-      background: rgba(110, 118, 129, 0.15);
-      border: 1px solid #30363d;
+      overflow: auto;
+      padding: 14px 16px;
+      border-radius: 6px;
+      background: var(--bg-elevated);
+      font-size: 13.6px;
+      line-height: 1.45;
+      margin: 0 0 1rem;
     }
     .markdown-body pre code {
       background: transparent;
       padding: 0;
+      font-size: 100%;
     }
     .markdown-body table {
       border-collapse: collapse;
       width: 100%;
       max-width: 100%;
       table-layout: auto;
-      margin: 1em 0;
-      font-size: 14px;
+      margin: 0 0 1rem;
+      font-size: 1em;
     }
     .markdown-body th, .markdown-body td {
-      border: 1px solid #30363d;
-      padding: 6px 10px;
+      border: 1px solid var(--border);
+      padding: 6px 13px;
       text-align: left;
       vertical-align: top;
       white-space: normal;
       overflow-wrap: anywhere;
       word-break: break-word;
     }
-    .markdown-body a { color: #58a6ff; }
-    .markdown-body a[href^="#"] {
-      text-decoration: none;
-    }
-    .markdown-body a[href^="#"]:hover {
+    .markdown-body th { font-weight: 600; text-align: center; }
+    .markdown-body tbody tr:nth-child(even) td { background: var(--bg-elevated); }
+    .markdown-body a {
+      color: var(--link);
       text-decoration: underline;
+      text-underline-offset: 0.2em;
     }
     .markdown-body blockquote {
-      margin: 0.75em 0;
-      padding: 0 1em;
-      border-left: 3px solid #30363d;
-      color: #8b949e;
+      margin: 1em 0;
+      padding: 0.2em 0 0.2em 1em;
+      border-left: 3px solid var(--border);
+      color: var(--text-muted);
     }
-    @media (prefers-color-scheme: light) {
-      .markdown-body { color: #1f2328; }
-      .markdown-body h1, .markdown-body h2, .markdown-body h3,
-      .markdown-body th, .markdown-body td,
-      .markdown-body pre, .markdown-body blockquote {
-        border-color: #d0d7de;
-      }
-      .markdown-body blockquote { color: #656d76; }
+    .markdown-body hr {
+      border: none;
+      border-top: 1px solid var(--border);
+      margin: 1.4em 0;
+    }
+    .markdown-body .mermaid-block {
+      margin: 0.75em 0;
+      padding: 0;
+      max-width: 100%;
+      overflow: visible;
+      background: transparent;
+      border: none;
+      text-align: center;
+    }
+    .markdown-body .mermaid-block.mermaid-error,
+    .markdown-body .mermaid-block.mermaid-loading {
+      padding: 12px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      text-align: left;
+    }
+    .markdown-body .mermaid-block svg {
+      display: block;
+      width: auto;
+      max-width: 100%;
+      height: auto;
+      margin-left: auto;
+      margin-right: auto;
+      overflow: visible;
+      background: transparent;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .markdown-body .mermaid-block svg rect.background { fill: transparent; }
+    .markdown-body .mermaid-block svg .edgeLabel rect {
+      stroke: none;
+      fill: var(--bg);
+    }
+    .markdown-body .mermaid-loading {
+      color: var(--text-muted);
+      font-size: 0.9em;
+    }
+    .markdown-body .mermaid-error-msg {
+      margin: 0 0 8px;
+      color: var(--danger);
+      font-size: 0.85em;
     }
 """
+
+
+def _share_viewer_script_tag() -> str:
+    dist = Path(__file__).resolve().parent.parent / "web" / "dist" / "share-viewer.js"
+    version = int(dist.stat().st_mtime) if dist.is_file() else 0
+    return (
+        f'<script type="module" src="/share-viewer.js?v={version}"></script>'
+    )
 
 
 def build_markdown_viewer_page(
@@ -606,26 +783,38 @@ def build_markdown_viewer_page(
 ) -> str:
     title = html.escape(file_name)
     body_inner = markdown_to_safe_html(text)
+    script = _share_viewer_script_tag()
     return f"""<!DOCTYPE html>
 <html lang="ko">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>{title}</title>
+  {_VIEWER_FONT_LINKS}
   <style>
-    :root {{ color-scheme: light dark; }}
+    :root {{
+      color-scheme: light dark;
+      --bg: #1e1e1e;
+      --bg-elevated: #262626;
+      --border: #333333;
+      --text: #dadada;
+      --text-muted: #999999;
+      --link: #58a6ff;
+      --danger: #e25555;
+    }}
     body {{
       margin: 0;
-      background: #0d1117;
-      color: #e6edf3;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Mona Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans",
+        "Apple SD Gothic Neo", Helvetica, Arial, sans-serif;
     }}
     .topbar {{
       position: sticky; top: 0; z-index: 2;
       display: flex; align-items: center; justify-content: space-between; gap: 12px;
       padding: 10px 20px;
-      border-bottom: 1px solid #30363d;
-      background: rgba(13, 17, 23, 0.92);
+      border-bottom: 1px solid var(--border);
+      background: color-mix(in srgb, var(--bg) 92%, transparent);
       backdrop-filter: blur(8px);
     }}
     .topbar h1 {{
@@ -636,19 +825,26 @@ def build_markdown_viewer_page(
       display: flex; align-items: center; gap: 14px; flex-shrink: 0;
     }}
     .topbar a.action {{
-      color: #58a6ff; text-decoration: none; font-size: 13px; white-space: nowrap;
+      color: var(--link); text-decoration: none; font-size: 13px; white-space: nowrap;
     }}
     .topbar a.action:hover {{ text-decoration: underline; }}
     .wrap {{
       box-sizing: border-box;
-      max-width: 980px;
+      max-width: 1012px;
       margin: 0 auto;
-      padding: 24px 20px 64px;
+      padding: 28px 32px 80px;
     }}
     {_MARKDOWN_BODY_CSS}
     @media (prefers-color-scheme: light) {{
-      body {{ background: #ffffff; color: #1f2328; }}
-      .topbar {{ background: rgba(255,255,255,0.92); border-bottom-color: #d0d7de; }}
+      :root {{
+        --bg: #ffffff;
+        --bg-elevated: #f7f7f9;
+        --border: #e2e2e8;
+        --text: #0d0d0d;
+        --text-muted: #8a8a93;
+        --link: #4493f8;
+        --danger: #e03131;
+      }}
     }}
   </style>
 </head>
@@ -660,6 +856,7 @@ def build_markdown_viewer_page(
   <div class="wrap">
     <article class="markdown-body">{body_inner}</article>
   </div>
+  {script}
 </body>
 </html>
 """

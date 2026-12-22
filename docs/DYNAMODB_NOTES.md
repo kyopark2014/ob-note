@@ -41,7 +41,7 @@ S3 → 로컬 pull·병합이 없어지므로, 읽기 중 다른 작업이 파�
 | `content` | 텍스트 본문. 300KB 초과 시 생략(`inline=false`)하고 S3가 본문 보관 (DynamoDB 항목 한도 400KB) |
 | `version` | 쓰기마다 +1. 낙관적 잠금(`expected_version`)과 S3 미러 판정에 사용 |
 | `created_at`, `updated_at` | ISO8601 UTC |
-| `s3_key` | 실제 S3 객체 키 (기존 키가 NFD여도 그대로 보존) |
+| `s3_key` | 실제 S3 객체 키 (기존 키가 NFD여도 그대로 보존). 예전에 local-part만 쓰던 키(`user/vault/…`)는 읽기·쓰기 때 현재 `{email}/vault/…` 객체로 보정합니다 |
 | `s3_version`, `s3_state` | S3에 반영된 마지막 version / `synced` · `pending` · `error` |
 | `outbox`, `outbox_at` | S3 반영이 필요할 때만 존재(sparse). 재시도 시각 겸용 |
 

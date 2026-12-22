@@ -248,7 +248,7 @@ UI (Agent 패널)
 
 ### Preview와 Mermaid
 
-노트 Preview에서 mermaid 펜스 코드 블록(예: flowchart)은 다이어그램으로 렌더링됩니다. Edit 모드에서는 원문 그대로입니다.
+노트 Preview와 공개 공유 페이지(`/s/…`)에서 mermaid 펜스 코드 블록(예: flowchart)은 다이어그램으로 렌더링됩니다. Edit 모드에서는 원문 그대로입니다. 공유 페이지의 목록 중첩, 줄바꿈, 본문 서식은 노트 Preview의 markdown과 맞춥니다.
 
 ### API 요약
 

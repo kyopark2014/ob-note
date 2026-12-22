@@ -260,6 +260,171 @@ def _s3_seg(user_id: Optional[str] = None) -> str:
     return vault_backend.s3_user_segment(user_id)
 
 
+def _user_id_of(
+    item: Optional[dict[str, Any]] = None, user_id: Optional[str] = None
+) -> Optional[str]:
+    if user_id:
+        return user_id
+    pk = str((item or {}).get("pk") or "")
+    if pk.startswith("USER#"):
+        return pk[5:]
+    return vault_backend.current_user_id()
+
+
+def _current_s3_prefix(user_id: Optional[str] = None) -> str:
+    return f"{_s3_seg(user_id)}/{vault_backend.S3_USER_VAULT_DIR}/"
+
+
+def _legacy_s3_prefix(user_id: Optional[str] = None) -> Optional[str]:
+    """Old S3 prefix that used only the email local-part (``user/vault/``)."""
+    email = _s3_seg(user_id)
+    if "@" not in email:
+        return None
+    local = email.split("@", 1)[0]
+    legacy = f"{local}/{vault_backend.S3_USER_VAULT_DIR}/"
+    if not local or legacy == _current_s3_prefix(user_id):
+        return None
+    return legacy
+
+
+def _remap_legacy_s3_key(key: str, user_id: Optional[str] = None) -> Optional[str]:
+    """Rewrite a local-part S3 key onto the current full-email prefix.
+
+    The path suffix is kept as stored, so an NFD Hangul key stays NFD.
+    """
+    recorded = (key or "").strip()
+    legacy = _legacy_s3_prefix(user_id)
+    if not recorded or not legacy or not recorded.startswith(legacy):
+        return None
+    return _current_s3_prefix(user_id) + recorded[len(legacy) :]
+
+
+def _s3_key_for_write(
+    existing: Optional[dict[str, Any]],
+    rel: str,
+    user_id: Optional[str] = None,
+) -> str:
+    """Key used for the next S3 write. Legacy local-part keys move to the email prefix."""
+    recorded = str((existing or {}).get("s3_key") or "").strip()
+    if not recorded:
+        return _s3_key_for(rel, user_id)
+    remapped = _remap_legacy_s3_key(recorded, _user_id_of(existing, user_id))
+    return remapped or recorded
+
+
+_S3_MISSING_CODES = {"NoSuchKey", "404", "NotFound", "NoSuchBucket"}
+
+
+def _is_s3_missing(exc: BaseException) -> bool:
+    if not isinstance(exc, ClientError):
+        return False
+    err = exc.response.get("Error") or {}
+    status = (exc.response.get("ResponseMetadata") or {}).get("HTTPStatusCode")
+    return str(err.get("Code") or "") in _S3_MISSING_CODES or status == 404
+
+
+def _s3_exists(key: str) -> bool:
+    try:
+        _s3().head_object(Bucket=_bucket(), Key=key)
+        return True
+    except ClientError as exc:
+        if _is_s3_missing(exc):
+            return False
+        raise
+
+
+def _s3_read_candidates(
+    item: dict[str, Any], user_id: Optional[str] = None
+) -> list[str]:
+    uid = _user_id_of(item, user_id)
+    recorded = str(item.get("s3_key") or "").strip()
+    rel = str(item.get("path") or "")
+    out: list[str] = []
+
+    def add(key: Optional[str]) -> None:
+        value = (key or "").strip()
+        if value and value not in out:
+            out.append(value)
+
+    add(recorded)
+    add(_remap_legacy_s3_key(recorded, uid) if recorded else None)
+    if rel:
+        add(_s3_key_for(rel, uid))
+        nfd = unicodedata.normalize("NFD", rel)
+        if nfd != rel:
+            add(_s3_key_for(nfd, uid))
+    return out
+
+
+def _remember_s3_key(item: dict[str, Any], key: str) -> None:
+    """Point the DynamoDB item at the S3 object that actually exists."""
+    if not key or item.get("s3_key") == key or not item.get("pk") or not item.get("sk"):
+        return
+    try:
+        _table().update_item(
+            Key={"pk": item["pk"], "sk": item["sk"]},
+            UpdateExpression="SET s3_key = :k",
+            ConditionExpression=Attr("version").eq(_int(item.get("version"))),
+            ExpressionAttributeValues={":k": key},
+        )
+        item["s3_key"] = key
+    except ClientError:
+        logger.warning("s3_key repair skipped for %s", item.get("path"), exc_info=True)
+
+
+def _readable_s3_key(
+    item: dict[str, Any],
+    user_id: Optional[str] = None,
+    *,
+    repair: bool = True,
+) -> Optional[str]:
+    """Return an S3 key that currently holds ``item``.
+
+    Recorded keys on the current email prefix are used as-is. A leftover
+    local-part key is tried only after the remapped email-prefix object.
+    """
+    candidates = _s3_read_candidates(item, user_id)
+    if not candidates:
+        return None
+    recorded = str(item.get("s3_key") or "").strip()
+    uid = _user_id_of(item, user_id)
+    if recorded.startswith(_current_s3_prefix(uid)):
+        return recorded
+    for key in candidates:
+        if _s3_exists(key):
+            if repair and key != recorded:
+                _remember_s3_key(item, key)
+            return key
+    return recorded or candidates[0]
+
+
+def _download_item_file(
+    item: dict[str, Any], dest: str, user_id: Optional[str] = None
+) -> None:
+    key = _readable_s3_key(item, user_id)
+    if not key:
+        raise NoteStoreError(f"missing s3_key for {item.get('path')}")
+    try:
+        _s3().download_file(_bucket(), key, dest)
+        return
+    except ClientError as exc:
+        if not _is_s3_missing(exc):
+            raise
+        last = exc
+    for alt in _s3_read_candidates(item, user_id):
+        if alt == key:
+            continue
+        try:
+            _s3().download_file(_bucket(), alt, dest)
+            _remember_s3_key(item, alt)
+            return
+        except ClientError as exc:
+            if not _is_s3_missing(exc):
+                raise
+            last = exc
+    raise last
+
+
 def _int(value: Any, default: int = 0) -> int:
     try:
         return int(value)
@@ -593,15 +758,25 @@ def read_text(path: str, *, user_id: Optional[str] = None) -> Optional[str]:
 
 
 def _s3_read(item: dict[str, Any]) -> Optional[bytes]:
-    key = item.get("s3_key")
+    key = _readable_s3_key(item)
     if not key:
         return None
     try:
         return _s3().get_object(Bucket=_bucket(), Key=key)["Body"].read()
     except ClientError as exc:
-        if exc.response.get("Error", {}).get("Code") in {"NoSuchKey", "404", "NotFound"}:
-            return None
-        raise
+        if not _is_s3_missing(exc):
+            raise
+    for alt in _s3_read_candidates(item):
+        if alt == key:
+            continue
+        try:
+            body = _s3().get_object(Bucket=_bucket(), Key=alt)["Body"].read()
+            _remember_s3_key(item, alt)
+            return body
+        except ClientError as retry:
+            if not _is_s3_missing(retry):
+                raise
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -647,7 +822,7 @@ def put_text(
             )
         version = _int(existing.get("version")) + 1 if existing else 1
         now = utc_now()
-        s3_key = (existing or {}).get("s3_key") or _s3_key_for(rel, user_id)
+        s3_key = _s3_key_for_write(existing, rel, user_id)
         item: dict[str, Any] = {
             "pk": pk,
             "sk": _sk(rel),
@@ -755,7 +930,7 @@ def _put_s3_backed(
         if existing is not None and existing.get("kind") == KIND_FOLDER:
             raise IsADirectoryError(f"{rel} is a folder")
         version = _int(existing.get("version")) + 1 if existing else 1
-        s3_key = (existing or {}).get("s3_key") or _s3_key_for(rel, user_id)
+        s3_key = _s3_key_for_write(existing, rel, user_id)
         if data is not None:
             size = len(data)
             md5 = _md5(data)
@@ -990,19 +1165,30 @@ def mkdir(path: str, *, user_id: Optional[str] = None) -> dict[str, Any]:
     return _public(item) or {}
 
 
-def _tombstone(item: dict[str, Any]) -> Optional[dict[str, Any]]:
-    key = item.get("s3_key")
-    if not key:
+def _tombstone(item: dict[str, Any], key: Optional[str] = None) -> Optional[dict[str, Any]]:
+    target = (key or item.get("s3_key") or "").strip()
+    if not target:
         return None
     return {
         "pk": item["pk"],
         "sk": f"{TOMBSTONE_PREFIX}{item.get('path')}#{uuid.uuid4().hex[:8]}",
         "del_path": item.get("path"),  # not "path": tombstones must stay out of the path index
         "kind": "tombstone",
-        "s3_key": key,
+        "s3_key": target,
         "attempts": 0,
         **_outbox_attrs(),
     }
+
+
+def _tombstone_keys(item: dict[str, Any], user_id: Optional[str] = None) -> list[str]:
+    """S3 keys that must be deleted with ``item`` (current object, then leftover legacy key)."""
+    recorded = str(item.get("s3_key") or "").strip()
+    remapped = _remap_legacy_s3_key(recorded, _user_id_of(item, user_id)) if recorded else None
+    keys: list[str] = []
+    for key in (remapped, recorded):
+        if key and key not in keys:
+            keys.append(key)
+    return keys
 
 
 def _transact(actions: list[dict[str, Any]]) -> None:
@@ -1041,9 +1227,10 @@ def delete(path: str, *, user_id: Optional[str] = None) -> list[dict[str, Any]]:
             actions.append(
                 {"Delete": {"TableName": name, "Key": {"pk": item["pk"], "sk": item["sk"]}}}
             )
-            tomb = _tombstone(item)
-            if tomb:
-                actions.append({"Put": {"TableName": name, "Item": tomb}})
+            for key in _tombstone_keys(item, user_id):
+                tomb = _tombstone(item, key)
+                if tomb:
+                    actions.append({"Put": {"TableName": name, "Item": tomb}})
         _transact(actions)
     _cache_delete(rel, user_id=user_id)
     schedule_flush()
@@ -1094,55 +1281,68 @@ def rename(
     new_public: Optional[dict[str, Any]] = None
     source_sks = {it["sk"] for _o, _n, it in sources}
 
-    for start in range(0, len(sources), _TRANSACT_PAIR_BATCH):
-        actions: list[dict[str, Any]] = []
-        for old, new, item in sources[start:start + _TRANSACT_PAIR_BATCH]:
-            clash = get(new, user_id=user_id)
-            if clash is not None and _sk(new) not in source_sks:
-                if clash.get("note_id") and clash.get("note_id") != item.get("note_id"):
-                    dropped.append(clash["note_id"])
-            now = utc_now()
-            version = _int(item.get("version")) + 1
-            new_item = {k: v for k, v in item.items() if k not in {"outbox", "outbox_at", "attempts", "last_error"}}
-            new_item.update(
-                {
-                    "pk": pk,
-                    "sk": _sk(new),
-                    "path": new,
-                    "version": version,
-                    "updated_at": now,
-                }
-            )
-            kind = item.get("kind")
-            if kind == KIND_FOLDER:
-                new_item["s3_key"] = _s3_key_for(f"{new}/{FOLDER_MARKER}", user_id)
+    actions: list[dict[str, Any]] = []
+
+    def _flush_rename_actions() -> None:
+        nonlocal actions
+        if actions:
+            _transact(actions)
+            actions = []
+
+    for old, new, item in sources:
+        clash = get(new, user_id=user_id)
+        if clash is not None and _sk(new) not in source_sks:
+            if clash.get("note_id") and clash.get("note_id") != item.get("note_id"):
+                dropped.append(clash["note_id"])
+        now = utc_now()
+        version = _int(item.get("version")) + 1
+        new_item = {k: v for k, v in item.items() if k not in {"outbox", "outbox_at", "attempts", "last_error"}}
+        new_item.update(
+            {
+                "pk": pk,
+                "sk": _sk(new),
+                "path": new,
+                "version": version,
+                "updated_at": now,
+            }
+        )
+        kind = item.get("kind")
+        if kind == KIND_FOLDER:
+            new_item["s3_key"] = _s3_key_for(f"{new}/{FOLDER_MARKER}", user_id)
+            new_item.update(_outbox_attrs())
+            new_item["s3_version"] = 0
+        else:
+            new_item["s3_key"] = _s3_key_for(new, user_id)
+            if single and kind == KIND_NOTE and is_markdown_path(new):
+                if Path(old).stem != Path(new).stem:
+                    new_item["title"] = Path(new).stem
+            if "content" in item:
                 new_item.update(_outbox_attrs())
                 new_item["s3_version"] = 0
             else:
-                new_item["s3_key"] = _s3_key_for(new, user_id)
-                if single and kind == KIND_NOTE and is_markdown_path(new):
-                    if Path(old).stem != Path(new).stem:
-                        new_item["title"] = Path(new).stem
-                if "content" in item:
-                    new_item.update(_outbox_attrs())
-                    new_item["s3_version"] = 0
-                else:
-                    # Body only lives in S3: server-side copy before the metadata moves.
-                    _s3_copy(item.get("s3_key"), new_item["s3_key"])
-                    new_item["s3_version"] = version
-                    new_item["s3_state"] = "synced"
-            put: dict[str, Any] = {"TableName": name, "Item": new_item}
-            actions.append({"Put": put})
-            actions.append(
-                {"Delete": {"TableName": name, "Key": {"pk": item["pk"], "sk": item["sk"]}}}
-            )
-            tomb = _tombstone(item)
-            if tomb and tomb["s3_key"] != new_item.get("s3_key"):
-                actions.append({"Put": {"TableName": name, "Item": tomb}})
-            moved.append((old, new))
-            if single:
-                new_public = _public(new_item)
-        _transact(actions)
+                # Body only lives in S3: server-side copy before the metadata moves.
+                _s3_copy(
+                    _readable_s3_key(item, user_id) or item.get("s3_key"),
+                    new_item["s3_key"],
+                )
+                new_item["s3_version"] = version
+                new_item["s3_state"] = "synced"
+        item_actions: list[dict[str, Any]] = [
+            {"Put": {"TableName": name, "Item": new_item}},
+            {"Delete": {"TableName": name, "Key": {"pk": item["pk"], "sk": item["sk"]}}},
+        ]
+        for old_key in _tombstone_keys(item, user_id):
+            if old_key != new_item.get("s3_key"):
+                tomb = _tombstone(item, old_key)
+                if tomb:
+                    item_actions.append({"Put": {"TableName": name, "Item": tomb}})
+        if actions and len(actions) + len(item_actions) > 100:
+            _flush_rename_actions()
+        actions.extend(item_actions)
+        moved.append((old, new))
+        if single:
+            new_public = _public(new_item)
+    _flush_rename_actions()
 
     _cache_move(s, d, user_id=user_id)
     schedule_flush()
@@ -1217,7 +1417,13 @@ def _owns_key(pk: str, rel: str, key: str) -> bool:
     live = _table().get_item(
         Key={"pk": pk, "sk": _sk(rel)}, ConsistentRead=True, **_proj(("s3_key",))
     ).get("Item")
-    return bool(live and live.get("s3_key") == key)
+    if not live:
+        return False
+    recorded = str(live.get("s3_key") or "")
+    if recorded == key:
+        return True
+    user_id = pk[5:] if pk.startswith("USER#") else None
+    return _remap_legacy_s3_key(recorded, user_id) == key
 
 
 def _flush_one(entry: dict[str, Any]) -> bool:
@@ -1236,8 +1442,13 @@ def _flush_one(entry: dict[str, Any]) -> bool:
     if item is None:
         return True
     version = _int(item.get("version"))
-    key = item.get("s3_key")
+    recorded = str(item.get("s3_key") or "")
+    key = _s3_key_for_write(item, str(item.get("path") or ""), _user_id_of(item))
     kind = item.get("kind")
+    if key and key != recorded:
+        if kind == KIND_FILE and not _s3_exists(key) and recorded and _s3_exists(recorded):
+            _s3_copy(recorded, key)
+        _remember_s3_key(item, key)
     if kind == KIND_FOLDER:
         _s3().put_object(Bucket=_bucket(), Key=key, Body=b"")
     elif "content" in item:
@@ -1557,7 +1768,7 @@ def materialize(path: str, *, user_id: Optional[str] = None) -> Optional[Path]:
             return target
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex[:6]}.tmp")
-        _s3().download_file(_bucket(), item["s3_key"], str(tmp))
+        _download_item_file(item, str(tmp), user_id)
         os.replace(tmp, target)
         with _cache_lock:
             _cache_versions[key] = version
