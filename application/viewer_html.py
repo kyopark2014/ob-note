@@ -270,13 +270,6 @@ _TASK_MARKER_RE = re.compile(r"^([ \t]*[-*+][ \t]+)\[([ xX])\]([ \t]+)")
 _STRIKE_RE = re.compile(r"~~(?=\S)(.+?)(?<=\S)~~")
 
 
-def _gfm_indent_to_markdown(width: int) -> int:
-    """Python-Markdown nests lists on 4-space steps; GFM accepts 2 or 3."""
-    if width <= 0 or width % 4 == 0:
-        return width
-    return ((width + 3) // 4) * 4
-
-
 def _outside_fenced_code(text: str, line_fn: Callable[[str], str]) -> str:
     """Apply ``line_fn`` to lines outside fenced code blocks."""
     lines = (text or "").splitlines(keepends=True)
@@ -304,30 +297,39 @@ def _outside_fenced_code(text: str, line_fn: Callable[[str], str]) -> str:
 
 
 def normalize_gfm_list_indent(text: str) -> str:
-    """Rewrite 2- and 3-space nested lists so the share renderer nests them.
+    """Rewrite 2- and 3-space nested lists so the HTML viewer nests them.
 
-    Note Preview uses GFM, where a child item may sit two spaces under ``- ``
-    or three spaces under ``1. ``. Python-Markdown keeps those children as
-    siblings unless the indent is a multiple of four.
+    GFM nests by relative indent. A third level can land on a 4-space column,
+    which Python-Markdown treats as the same level as a 2-space child.
     """
 
-    in_list = False
+    # (original indent, rewritten indent) for each open list level
+    stack: list[tuple[int, int]] = []
 
     def rewrite(raw: str) -> str:
-        nonlocal in_list
         if not raw.strip():
             return raw
         expanded = raw.replace("\t", "    ")
         lead = len(expanded) - len(expanded.lstrip(" "))
         marker = _LIST_MARKER_RE.match(expanded)
         if marker:
-            in_list = True
-            new_lead = _gfm_indent_to_markdown(lead)
-            return (" " * new_lead) + expanded.lstrip(" ")
-        if in_list and lead > 0:
-            new_lead = _gfm_indent_to_markdown(lead)
-            return (" " * new_lead) + expanded.lstrip(" ")
-        in_list = False
+            while stack and lead < stack[-1][0]:
+                stack.pop()
+            if stack and lead == stack[-1][0]:
+                rewritten = stack[-1][1]
+            else:
+                rewritten = 0 if not stack else stack[-1][1] + 4
+                stack.append((lead, rewritten))
+            return (" " * rewritten) + expanded.lstrip(" ")
+        if stack and lead > 0:
+            origin, rewritten = stack[0]
+            for item_origin, item_rewritten in stack:
+                if lead >= item_origin:
+                    origin, rewritten = item_origin, item_rewritten
+                else:
+                    break
+            return (" " * (rewritten + (lead - origin))) + expanded.lstrip(" ")
+        stack.clear()
         return raw
 
     return _outside_fenced_code(text, rewrite)

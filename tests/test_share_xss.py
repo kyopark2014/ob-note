@@ -37,7 +37,8 @@ def test_markdown_keeps_safe_formatting_and_images():
 def test_markdown_nests_gfm_lists_and_keeps_mermaid_source():
     html = viewer_html.markdown_to_safe_html(
         "- parent\n"
-        "  - child\n\n"
+        "  - child\n"
+        "    - grandchild\n\n"
         "1. ordered\n"
         "   - nested\n\n"
         "```mermaid\n"
@@ -45,7 +46,9 @@ def test_markdown_nests_gfm_lists_and_keeps_mermaid_source():
         "  A --> B\n"
         "```\n"
     )
-    assert "<ul>\n<li>parent<ul>" in html.replace(" ", "")
+    compact = html.replace(" ", "").replace("\n", "")
+    assert "<li>parent<ul>" in compact
+    assert "<li>child<ul>" in compact and "grandchild" in compact
     assert "<ol>" in html and "<ul>" in html
     assert 'class="language-mermaid"' in html
     assert "flowchart LR" in html
