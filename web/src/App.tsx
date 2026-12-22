@@ -1969,7 +1969,7 @@ export default function App() {
           ) as HTMLElement | null)
         : null;
       if (renameInput) {
-        renameInput.scrollIntoView({ block: "center", inline: "nearest" });
+        renameInput.scrollIntoView({ block: "nearest", inline: "nearest" });
         renameInput.focus();
         if (renameInput instanceof HTMLInputElement) renameInput.select();
         return;
@@ -1979,7 +1979,7 @@ export default function App() {
         (sidebar.querySelector(`:scope > .file-tree ${selector}`) as HTMLElement | null) ||
         (sidebar.querySelector(selector) as HTMLElement | null);
       if (el) {
-        el.scrollIntoView({ block: "center", inline: "nearest" });
+        el.scrollIntoView({ block: "nearest", inline: "nearest" });
         return;
       }
       // Ancestors may still be expanding — retry after paint.
