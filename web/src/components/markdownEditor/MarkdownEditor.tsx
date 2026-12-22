@@ -7,7 +7,11 @@ import {
   parseVaultDrag,
 } from "../FileTree";
 import { isVideoFileName } from "../../viewSettings";
-import { slugifyHeading } from "../MarkdownPreview";
+import {
+  normalizeMdDestinations,
+  relativeNoteHref,
+  slugifyHeading,
+} from "../MarkdownPreview";
 import { wikiLinkMarkdown } from "../../wikiLink";
 import {
   createVaultExtensions,
@@ -176,7 +180,7 @@ export function MarkdownEditor({
     {
       immediatelyRender: true,
       extensions: extensionsRef.current,
-      content,
+      content: normalizeMdDestinations(content),
       contentType: "markdown",
       editorProps: {
         attributes: {
@@ -214,7 +218,7 @@ export function MarkdownEditor({
             editorRef.current
               ?.chain()
               .focus()
-              .insertContent(markdown, { contentType: "markdown" })
+              .insertContent(normalizeMdDestinations(markdown), { contentType: "markdown" })
               .run();
           });
           return true;
@@ -232,7 +236,9 @@ export function MarkdownEditor({
               editorRef.current
                 ?.chain()
                 .focus()
-                .insertContentAt(pos, markdown, { contentType: "markdown" })
+                .insertContentAt(pos, normalizeMdDestinations(markdown), {
+                  contentType: "markdown",
+                })
                 .run();
             });
             return true;
@@ -266,6 +272,12 @@ export function MarkdownEditor({
           if (/^(https?:|mailto:)/i.test(href)) {
             event.preventDefault();
             window.open(href, "_blank", "noopener,noreferrer");
+            return true;
+          }
+          const noteTarget = relativeNoteHref(href);
+          if (noteTarget) {
+            event.preventDefault();
+            bridgeRef.current.onWikiClick(noteTarget);
             return true;
           }
           return false;
@@ -326,7 +338,10 @@ export function MarkdownEditor({
     prevNotePathRef.current = notePath;
     if (!pathChanged && content === emittedRef.current) return;
     syncingRef.current = true;
-    editor.commands.setContent(content, { contentType: "markdown", emitUpdate: false });
+    editor.commands.setContent(normalizeMdDestinations(content), {
+      contentType: "markdown",
+      emitUpdate: false,
+    });
     emittedRef.current = content;
     syncingRef.current = false;
   }, [content, editor, notePath]);
@@ -334,7 +349,11 @@ export function MarkdownEditor({
   const insertMarkdown = (markdown: string) => {
     const current = editorRef.current;
     if (!current || !markdown) return;
-    current.chain().focus().insertContent(markdown, { contentType: "markdown" }).run();
+    current
+      .chain()
+      .focus()
+      .insertContent(normalizeMdDestinations(markdown), { contentType: "markdown" })
+      .run();
   };
 
   return (

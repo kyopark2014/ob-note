@@ -24,7 +24,7 @@ import time
 import unicodedata
 from pathlib import Path
 from typing import Any, Callable, Optional
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 from application import note_store, vault_backend
 
@@ -1299,12 +1299,11 @@ def folder_share_allowed_paths(
 
     Modes:
       - ``current``: direct children only
-      - ``one_hop``: direct children + wiki targets linked from those children
+      - ``one_hop``: direct children + notes linked from those children
+        (``[[wiki]]`` and ``[title](Note.md)``)
       - ``folder``: all ``.md`` under the shared folder tree
       - ``vault``: any vault note (sentinel ``None``)
     """
-    from application import vault_index
-
     perm = normalize_share_permission(permission or get_share_permission())
     folder = (folder_path or "").replace("\\", "/").lstrip("/")
 
@@ -1325,19 +1324,9 @@ def folder_share_allowed_paths(
     for name in sibling_names:
         full = folder_sibling_full_path(folder, name)
         text_body = read_vault_text(full) or ""
-        for target in extract_wiki_link_targets(text_body):
-            try:
-                resolved = vault_index.resolve_link(target, from_path=full)
-            except Exception:
-                resolved = None
-            if not resolved:
-                continue
-            cleaned = resolved.replace("\\", "/").lstrip("/")
-            if not cleaned or ".." in cleaned.split("/"):
-                continue
-            readable = readable_vault_path(cleaned)
-            if readable:
-                allowed.add(readable)
+        _add_resolved_share_targets(
+            allowed, extract_share_note_link_targets(text_body), from_path=full
+        )
     return allowed
 
 
@@ -1547,21 +1536,64 @@ def extract_wiki_link_targets(text: str) -> list[str]:
     return out
 
 
-def note_share_allowed_paths(root_path: str, root_text: str) -> set[str]:
-    """Vault paths reachable from a note share: the root note + its direct wiki targets.
+_MD_NOTE_LINK_RE = re.compile(r"(?<!!)\[([^\]]*)\]\(([^)\n]+)\)")
 
-    Does not recurse — only one hop from the published note — so the rest of the
-    vault stays private unless separately shared.
-    """
+
+def _markdown_href_inner(dest: str) -> str:
+    value = (dest or "").strip()
+    if value.startswith("<") and value.endswith(">"):
+        return value[1:-1].strip()
+    return value
+
+
+def relative_md_note_target(dest: str) -> Optional[str]:
+    """Vault-relative ``.md`` target from a markdown href, or ``None``."""
+    inner = _markdown_href_inner(dest)
+    if (
+        not inner
+        or inner.startswith("http://")
+        or inner.startswith("https://")
+        or inner.startswith("data:")
+        or inner.startswith("mailto:")
+        or inner.startswith("/")
+        or inner.startswith("#")
+        or inner.startswith("/s/")
+    ):
+        return None
+    path_only = unquote(inner.split("#", 1)[0].strip()).replace("\\", "/")
+    if not path_only or ".." in path_only.split("/"):
+        return None
+    if not path_only.lower().endswith(".md"):
+        return None
+    return path_only
+
+
+def extract_md_note_link_targets(text: str) -> list[str]:
+    """Return relative ``[label](Note.md)`` targets (images and external URLs skipped)."""
+    out: list[str] = []
+    for match in _MD_NOTE_LINK_RE.finditer(text or ""):
+        target = relative_md_note_target(match.group(2))
+        if target:
+            out.append(target)
+    return out
+
+
+def extract_share_note_link_targets(text: str) -> list[str]:
+    """Wiki targets plus relative markdown ``.md`` links from a note body."""
+    return extract_wiki_link_targets(text) + extract_md_note_link_targets(text)
+
+
+def _add_resolved_share_targets(
+    allowed: set[str],
+    targets: list[str],
+    *,
+    from_path: str,
+) -> None:
     from application import vault_index
 
-    root = (root_path or "").replace("\\", "/").lstrip("/")
-    allowed: set[str] = set()
-    if root:
-        allowed.add(root)
-    for target in extract_wiki_link_targets(root_text):
+    for target in targets:
         try:
-            resolved = vault_index.resolve_link(target, from_path=root or None)
+            resolved = vault_index.resolve_link(target, from_path=from_path or None)
         except Exception:
             resolved = None
         readable = readable_vault_path(resolved) if resolved else None
@@ -1570,6 +1602,24 @@ def note_share_allowed_paths(root_path: str, root_text: str) -> set[str]:
         if not readable or ".." in readable.split("/"):
             continue
         allowed.add(readable)
+
+
+def note_share_allowed_paths(root_path: str, root_text: str) -> set[str]:
+    """Vault paths reachable from a note share: the root note + its direct links.
+
+    Direct links are ``[[wiki]]`` targets and relative ``[title](Note.md)`` hrefs.
+    Does not recurse — only one hop from the published note — so the rest of the
+    vault stays private unless separately shared.
+    """
+    root = (root_path or "").replace("\\", "/").lstrip("/")
+    allowed: set[str] = set()
+    if root:
+        allowed.add(root)
+    _add_resolved_share_targets(
+        allowed,
+        extract_share_note_link_targets(root_text),
+        from_path=root,
+    )
     return allowed
 
 
@@ -1646,6 +1696,41 @@ def rewrite_wiki_links_for_note_share(
     return _WIKI_LINK_RE.sub(repl, text or "")
 
 
+def rewrite_md_note_links_for_note_share(
+    text: str,
+    token: str,
+    *,
+    from_path: str,
+    root_path: str,
+    allowed_paths: set[str],
+) -> str:
+    """Turn relative ``[label](Note.md)`` into ``/s/{token}/w/…`` when allowed."""
+
+    def repl(match: re.Match[str]) -> str:
+        label = match.group(1)
+        dest = match.group(2).strip()
+        wrapped = dest.startswith("<") and dest.endswith(">")
+        inner = _markdown_href_inner(dest)
+        target = relative_md_note_target(dest)
+        if not target:
+            return match.group(0)
+        resolved = resolve_note_share_wiki_target(
+            target, from_path=from_path, allowed_paths=allowed_paths
+        )
+        if not resolved:
+            return match.group(0)
+        url = note_share_public_path(token, resolved, root_path=root_path)
+        if "#" in inner:
+            frag = inner.split("#", 1)[1]
+            if frag:
+                url = f"{url}#{_slugify_heading(frag)}"
+        if wrapped:
+            return f"[{label}](<{url}>)"
+        return f"[{label}]({url})"
+
+    return _MD_NOTE_LINK_RE.sub(repl, text or "")
+
+
 def rewrite_md_assets_for_note_share(
     text: str,
     token: str,
@@ -1700,11 +1785,18 @@ def prepare_note_share_markdown(
     root_path: str,
     allowed_paths: set[str],
 ) -> str:
-    """Wiki links (allowed set) + assets for a single-note public share view."""
+    """Wiki/markdown note links (allowed set) + assets for a single-note share view."""
     from application.viewer_html import expand_video_markdown
 
     out = expand_video_markdown(text or "")
     out = rewrite_wiki_links_for_note_share(
+        out,
+        token,
+        from_path=note_path,
+        root_path=root_path,
+        allowed_paths=allowed_paths,
+    )
+    out = rewrite_md_note_links_for_note_share(
         out,
         token,
         from_path=note_path,

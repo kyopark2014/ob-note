@@ -294,15 +294,43 @@ function NoteVideo({ src, title }: { src: string; title?: string }) {
 }
 
 /** CommonMark rejects destinations with raw spaces unless wrapped in <...>. */
-function normalizeMdMediaDestinations(text: string): string {
-  return text.replace(/!\[([^\]]*)\]\(([^)\n]+)\)/g, (full, alt: string, dest: string) => {
-    const d = dest.trim();
-    if (d.startsWith("<") && d.endsWith(">")) return full;
-    if (/\s/.test(d) || /[()]/.test(d)) {
-      return `![${alt}](<${d.replace(/^<|>$/g, "")}>)`;
-    }
-    return full;
-  });
+export function normalizeMdDestinations(text: string): string {
+  const rewrite = (chunk: string) =>
+    chunk.replace(/(!?\[[^\]]*\]\()([^)\n]+)(\))/g, (full, open: string, dest: string, close: string) => {
+      const d = dest.trim();
+      if (!d || d.startsWith("<")) return full;
+      const titled = d.match(/^(.*?)(\s+(?:"[^"]*"|'[^']*'))$/);
+      const path = (titled ? titled[1] : d).trim();
+      const title = titled ? titled[2] : "";
+      if (!path || (!/\s/.test(path) && !/[()]/.test(path))) return full;
+      return `${open}<${path}>${title}${close}`;
+    });
+
+  return mapOutsideDelimiter(text, "```", (outsideFence) =>
+    mapOutsideDelimiter(outsideFence, "`", rewrite),
+  );
+}
+
+/** Relative vault note href from a markdown link, or null for external/hash links. */
+export function relativeNoteHref(href: string | undefined): string | null {
+  if (!href) return null;
+  let raw = href.trim();
+  try {
+    raw = decodeURIComponent(raw);
+  } catch {
+    /* keep raw */
+  }
+  if (
+    !raw ||
+    raw.startsWith("#") ||
+    raw.startsWith("/") ||
+    /^(https?:|mailto:|data:|wiki:)/i.test(raw)
+  ) {
+    return null;
+  }
+  const path = raw.split("#")[0].split("?")[0].trim();
+  if (!/\.md$/i.test(path)) return null;
+  return path;
 }
 
 function parseWikiHref(href: string | undefined): string | null {
@@ -352,7 +380,7 @@ type Props = {
 };
 
 export function MarkdownPreview({ content, notePath, onWikiClick }: Props) {
-  const expanded = normalizeMdMediaDestinations(
+  const expanded = normalizeMdDestinations(
     expandWikiLinks(expandHtmlVideos(expandGithubImages(content))),
   );
   const paneRef = useRef<HTMLDivElement>(null);
@@ -422,6 +450,29 @@ export function MarkdownPreview({ content, notePath, onWikiClick }: Props) {
           >
             {children}
           </a>
+        );
+      }
+      const noteTarget = relativeNoteHref(href);
+      if (noteTarget) {
+        return (
+          <span
+            className="wiki-link"
+            role="link"
+            tabIndex={0}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onWikiClick(noteTarget);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                onWikiClick(noteTarget);
+              }
+            }}
+          >
+            {children}
+          </span>
         );
       }
       return (
