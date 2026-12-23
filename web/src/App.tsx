@@ -798,12 +798,11 @@ export default function App() {
   const [authBusy, setAuthBusy] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [publicConfig, setPublicConfig] = useState<{
-    auth_mode: "google" | "cognito";
     google_client_id: string;
     local_auth_bypass: boolean;
     sharing_url: string;
     project_name: string;
-    cognito_admin_username: string;
+    cognito_login?: boolean;
   } | null>(null);
   const [userId, setUserId] = useState<string | null>(null);
   const [panel, setPanel] = useState<PanelMode>("files");
@@ -1159,44 +1158,12 @@ export default function App() {
     setReady(true);
   }, [hydratePrefs]);
 
-  const handleGoogleAccessToken = useCallback(
-    async (accessToken: string) => {
-      setAuthBusy(true);
-      setLoginError(null);
-      try {
-        const session = await api.setSessionWithAccessToken(accessToken);
-        await finishLogin(session.user_id);
-      } catch (err) {
-        setLoginError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setAuthBusy(false);
-      }
-    },
-    [finishLogin],
-  );
-
   const handleLocalUserId = useCallback(
     async (localUserId: string) => {
       setAuthBusy(true);
       setLoginError(null);
       try {
         const session = await api.createLocalSession(localUserId);
-        await finishLogin(session.user_id);
-      } catch (err) {
-        setLoginError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setAuthBusy(false);
-      }
-    },
-    [finishLogin],
-  );
-
-  const handleCognitoLogin = useCallback(
-    async (username: string, password: string) => {
-      setAuthBusy(true);
-      setLoginError(null);
-      try {
-        const session = await api.loginWithCognito(username, password);
         await finishLogin(session.user_id);
       } catch (err) {
         setLoginError(err instanceof Error ? err.message : String(err));
@@ -1226,10 +1193,11 @@ export default function App() {
     } catch {
       /* still clear local UI */
     }
-    try {
-      window.google?.accounts?.id?.disableAutoSelect();
-    } catch {
-      /* GSI may not be loaded */
+    if (publicConfig?.cognito_login) {
+      // Also end the Cognito Hosted UI session (redirects back to "/"); otherwise the
+      // next sign-in silently reuses the previous Google account.
+      window.location.assign("/api/session/cognito/logout");
+      return;
     }
     setUserId(null);
     setTree([]);
@@ -1254,7 +1222,7 @@ export default function App() {
     } catch {
       /* keep last public config for Google client id */
     }
-  }, []);
+  }, [publicConfig?.cognito_login]);
 
   useEffect(() => {
     void bootstrap();
@@ -3572,14 +3540,10 @@ export default function App() {
   if (authError && !userId) {
     return (
       <GoogleLoginModal
-        authMode={publicConfig?.auth_mode === "cognito" ? "cognito" : "google"}
-        clientId={publicConfig?.google_client_id || ""}
+        cognitoLogin={Boolean(publicConfig?.cognito_login)}
         localAuthBypass={Boolean(publicConfig?.local_auth_bypass)}
         projectName={publicConfig?.project_name || "OB Note"}
-        cognitoAdminUsername={publicConfig?.cognito_admin_username || "admin"}
         error={loginError || (authBusy ? "로그인 중…" : null)}
-        onAccessToken={(token) => void handleGoogleAccessToken(token)}
-        onCognitoLogin={(u, p) => void handleCognitoLogin(u, p)}
         onLocalUserId={
           publicConfig?.local_auth_bypass
             ? (id) => void handleLocalUserId(id)

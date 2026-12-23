@@ -41,7 +41,7 @@ Critical rules:
 """
 
 async def _forward_caller_token(ctx, call_next):
-    """Bind the per-request VaultUser token (forwarded header) for this call.
+    """Bind the per-request Cognito bearer token (inbound Authorization) for this call.
 
     The token is opaque here: ob-note verifies it. Absent header -> cleared, so
     one request's token can never leak into the next.

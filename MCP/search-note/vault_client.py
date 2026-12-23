@@ -267,11 +267,12 @@ def _sign_session(user_id: str, key: bytes) -> str:
     return f"{COOKIE_VERSION}.{payload_b64}.{_b64encode(sig)}"
 
 
-# Per-request ``VaultUser`` token minted by agentic-work (Ed25519). The MCP
-# server forwards it untouched; ob-note verifies it with the public key, so
-# neither this process nor the runtime can mint a token for another user.
-CALLER_TOKEN_HEADER = "x-amzn-bedrock-agentcore-runtime-custom-vault-token"
-VAULT_USER_SCHEME = "VaultUser"
+# Per-request user credential: the agent calls this runtime with
+# ``Authorization: Bearer <Cognito ID token>`` (runtime has CUSTOM_JWT inbound
+# auth, so AgentCore has already validated it). We forward it to ob-note
+# untouched; ob-note verifies it against the same user pool's JWKS, so nothing
+# here can mint a token for another user.
+CALLER_TOKEN_HEADER = "authorization"
 _caller_token: contextvars.ContextVar[str] = contextvars.ContextVar(
     "vault_caller_token", default=""
 )
@@ -282,11 +283,13 @@ def set_caller_token(token: Optional[str]) -> None:
 
 
 def set_caller_token_from_headers(headers: Any) -> None:
-    """Remember the forwarded token from MCP request headers (may be absent)."""
+    """Remember the inbound Bearer token from MCP request headers (may be absent)."""
     value = ""
     try:
         if headers is not None:
-            value = (headers.get(CALLER_TOKEN_HEADER) or "").strip()
+            raw = (headers.get(CALLER_TOKEN_HEADER) or "").strip()
+            if raw.lower().startswith("bearer "):
+                value = raw[7:].strip()
     except Exception:
         value = ""
     _caller_token.set(value)
@@ -314,7 +317,7 @@ def _auth_headers(user_id: str, *, require_auth: bool = True) -> dict[str, str]:
 
     caller = _caller_token.get()
     if caller:
-        headers["Authorization"] = f"{VAULT_USER_SCHEME} {caller}"
+        headers["Authorization"] = f"Bearer {caller}"
         return headers
 
     agent_token: Optional[bytes] = None
@@ -322,7 +325,7 @@ def _auth_headers(user_id: str, *, require_auth: bool = True) -> dict[str, str]:
         agent_token, agent_errors = _vault_agent_token()
         errors.extend(agent_errors)
     else:
-        errors.append("no per-user VaultUser token and legacy HMAC disabled")
+        errors.append("no Cognito bearer token and legacy HMAC disabled")
     if agent_token:
         cred = _sign_vault_agent(user_id, agent_token)
         headers["Authorization"] = f"{VAULT_AGENT_SCHEME} {cred}"

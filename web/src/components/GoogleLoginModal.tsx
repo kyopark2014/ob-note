@@ -1,74 +1,13 @@
-import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { FormEvent, useState } from "react";
 import { createPortal } from "react-dom";
 
 interface Props {
-  authMode?: "google" | "cognito";
-  clientId: string;
-  onAccessToken: (accessToken: string) => void;
-  onCognitoLogin?: (username: string, password: string) => void;
+  /** Sign in via the Cognito Hosted UI (Google federation). */
+  cognitoLogin?: boolean;
   onLocalUserId?: (userId: string) => void;
   localAuthBypass?: boolean;
   error?: string | null;
   projectName?: string | null;
-  cognitoAdminUsername?: string | null;
-}
-
-type TokenClient = {
-  requestAccessToken: (overrideConfig?: { prompt?: string }) => void;
-};
-
-declare global {
-  interface Window {
-    google?: {
-      accounts: {
-        id?: {
-          disableAutoSelect: () => void;
-        };
-        oauth2: {
-          initTokenClient: (config: {
-            client_id: string;
-            scope: string;
-            callback: (response: {
-              access_token?: string;
-              error?: string;
-              error_description?: string;
-            }) => void;
-            error_callback?: (error: { type?: string; message?: string }) => void;
-          }) => TokenClient;
-        };
-      };
-    };
-  }
-}
-
-const GSI_SCRIPT_ID = "google-gsi-client";
-const GSI_SRC = "https://accounts.google.com/gsi/client";
-
-function loadGsiScript(): Promise<void> {
-  if (window.google?.accounts?.oauth2) {
-    return Promise.resolve();
-  }
-  const existing = document.getElementById(GSI_SCRIPT_ID) as HTMLScriptElement | null;
-  if (existing) {
-    return new Promise((resolve, reject) => {
-      existing.addEventListener("load", () => resolve(), { once: true });
-      existing.addEventListener(
-        "error",
-        () => reject(new Error("Google 로그인 스크립트 로드 실패")),
-        { once: true },
-      );
-    });
-  }
-  return new Promise((resolve, reject) => {
-    const script = document.createElement("script");
-    script.id = GSI_SCRIPT_ID;
-    script.src = GSI_SRC;
-    script.async = true;
-    script.defer = true;
-    script.onload = () => resolve();
-    script.onerror = () => reject(new Error("Google 로그인 스크립트 로드 실패"));
-    document.head.appendChild(script);
-  });
 }
 
 function isBrowserLocalHost(): boolean {
@@ -105,95 +44,25 @@ function GoogleMark({ className }: { className?: string }) {
 }
 
 export function GoogleLoginModal({
-  authMode = "google",
-  clientId,
-  onAccessToken,
-  onCognitoLogin,
+  cognitoLogin = false,
   onLocalUserId,
   localAuthBypass = false,
   error,
   projectName,
-  cognitoAdminUsername,
 }: Props) {
   const title = (projectName || "OB Note").trim() || "OB Note";
-  const tokenClientRef = useRef<TokenClient | null>(null);
   const [scriptError, setScriptError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const showLocalBypass = Boolean(localAuthBypass || isBrowserLocalHost());
-  const isCognito = authMode === "cognito";
-
-  const handleTokenResponse = useCallback(
-    (response: {
-      access_token?: string;
-      error?: string;
-      error_description?: string;
-    }) => {
-      setBusy(false);
-      if (response?.error) {
-        setScriptError(response.error_description || response.error);
-        return;
-      }
-      const token = response?.access_token?.trim();
-      if (!token) {
-        setScriptError("Google 액세스 토큰을 받지 못했습니다.");
-        return;
-      }
-      onAccessToken(token);
-    },
-    [onAccessToken],
-  );
-
-  useEffect(() => {
-    if (isCognito || !clientId) return;
-    let cancelled = false;
-
-    (async () => {
-      try {
-        await loadGsiScript();
-        if (cancelled || !window.google?.accounts?.oauth2) return;
-
-        tokenClientRef.current = window.google.accounts.oauth2.initTokenClient({
-          client_id: clientId,
-          scope: "openid email profile",
-          callback: handleTokenResponse,
-          error_callback: (err) => {
-            if (cancelled) return;
-            setBusy(false);
-            const msg = err?.message || err?.type || "Google 로그인 오류";
-            setScriptError(
-              `${msg}. OAuth 원본에 ${window.location.origin} 등록 여부를 확인하세요.`,
-            );
-          },
-        });
-      } catch (err) {
-        if (!cancelled) {
-          setScriptError(err instanceof Error ? err.message : String(err));
-        }
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [clientId, handleTokenResponse, isCognito]);
 
   function handleGoogleClick() {
     setScriptError(null);
-    if (!clientId) {
-      setScriptError("google_client_id가 설정되지 않았습니다.");
-      return;
-    }
-    if (!tokenClientRef.current) {
-      setScriptError("Google 로그인을 준비 중입니다. 잠시 후 다시 시도하세요.");
+    if (!cognitoLogin) {
+      setScriptError("Cognito 로그인이 설정되지 않았습니다.");
       return;
     }
     setBusy(true);
-    try {
-      tokenClientRef.current.requestAccessToken({ prompt: "select_account" });
-    } catch (err) {
-      setBusy(false);
-      setScriptError(err instanceof Error ? err.message : String(err));
-    }
+    window.location.assign("/api/session/cognito/login");
   }
 
   function handleLocalSubmit(e: FormEvent<HTMLFormElement>) {
@@ -207,59 +76,16 @@ export function GoogleLoginModal({
   const displayError = error || scriptError;
   const loginBusy = busy || displayError === "로그인 중…";
 
-  function handleCognitoSubmit(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    if (!onCognitoLogin || loginBusy) return;
-    const form = new FormData(e.currentTarget);
-    const username = String(form.get("username") ?? "").trim();
-    const password = String(form.get("password") ?? "");
-    if (!username || !password) return;
-    onCognitoLogin(username, password);
-  }
-
   const googleButton = (
     <button
       type="button"
       className="auth-google-btn"
       onClick={handleGoogleClick}
-      disabled={loginBusy || !clientId}
+      disabled={loginBusy || !cognitoLogin}
     >
       <GoogleMark className="auth-google-mark" />
       <span>{loginBusy ? "Google 연결 중…" : "Google로 계속하기"}</span>
     </button>
-  );
-
-  const cognitoForm = (
-    <form className="local-auth-bypass" onSubmit={handleCognitoSubmit}>
-      <label className="auth-field" htmlFor="cognito-username">
-        <span className="auth-field-label">ID</span>
-        <input
-          id="cognito-username"
-          name="username"
-          placeholder={cognitoAdminUsername || "admin"}
-          defaultValue={cognitoAdminUsername || "admin"}
-          autoComplete="username"
-          autoFocus
-          required
-          disabled={loginBusy}
-        />
-      </label>
-      <label className="auth-field" htmlFor="cognito-password">
-        <span className="auth-field-label">Password</span>
-        <input
-          id="cognito-password"
-          name="password"
-          type="password"
-          placeholder="비밀번호"
-          autoComplete="current-password"
-          required
-          disabled={loginBusy}
-        />
-      </label>
-      <button type="submit" className="auth-primary-btn" disabled={loginBusy}>
-        {loginBusy ? "로그인 중…" : "로그인"}
-      </button>
-    </form>
   );
 
   return createPortal(
@@ -276,34 +102,7 @@ export function GoogleLoginModal({
           <div className="auth-brand-mark" aria-hidden="true" />
           <h2 id="google-login-title">{title}</h2>
 
-          {isCognito ? (
-            <>
-              <p className="auth-subtitle">Cognito 계정으로 로그인하세요.</p>
-              {displayError && <p className="modal-error">{displayError}</p>}
-              {cognitoForm}
-              {showLocalBypass && onLocalUserId && (
-                <>
-                  <div className="google-login-divider">
-                    <span>또는</span>
-                  </div>
-                  <form className="local-auth-bypass" onSubmit={handleLocalSubmit}>
-                    <label className="auth-field">
-                      <span className="auth-field-label">User ID (local)</span>
-                      <input
-                        name="user_id"
-                        placeholder="예: user01"
-                        autoComplete="username"
-                        required
-                      />
-                    </label>
-                    <button type="submit" className="auth-primary-btn">
-                      로컬로 시작하기
-                    </button>
-                  </form>
-                </>
-              )}
-            </>
-          ) : showLocalBypass && onLocalUserId ? (
+          {showLocalBypass && onLocalUserId ? (
             <>
               <p className="auth-subtitle">시작하려면 User ID를 입력하세요.</p>
               {displayError && <p className="modal-error">{displayError}</p>}
@@ -331,8 +130,8 @@ export function GoogleLoginModal({
             <>
               <p className="auth-subtitle">시작하려면 Google 계정으로 로그인하세요.</p>
               {displayError && <p className="modal-error">{displayError}</p>}
-              {!clientId && (
-                <p className="modal-error">google_client_id가 설정되지 않았습니다.</p>
+              {!cognitoLogin && (
+                <p className="modal-error">Cognito 로그인이 설정되지 않았습니다.</p>
               )}
               {googleButton}
             </>

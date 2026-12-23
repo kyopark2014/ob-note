@@ -93,7 +93,7 @@ async def lifespan(app: FastAPI):
         except Exception:
             logger.exception("notes.db shutdown persist failed")
 
-class VaultUserMiddleware(BaseHTTPMiddleware):
+class VaultUserBindMiddleware(BaseHTTPMiddleware):
     """Bind vault_backend paths to the signed-in user for each request."""
 
     async def dispatch(self, request: Request, call_next):
@@ -125,7 +125,7 @@ app = FastAPI(
 
 # Must allow same-origin iframe for Notes Graph despite CloudFront XFO DENY.
 app.add_middleware(SecurityHeadersMiddleware)
-app.add_middleware(VaultUserMiddleware)
+app.add_middleware(VaultUserBindMiddleware)
 
 app.include_router(auth_router)
 app.include_router(allowlist_router)

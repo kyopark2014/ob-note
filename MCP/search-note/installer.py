@@ -45,10 +45,37 @@ MCP_DESCRIPTION = "ob-note search-note Streamable HTTP MCP (Notes graph query)"
 RUNTIME_PREFIX = "search_note"
 ROLE_SLUG = "search-note-mcp"
 CONFIG_PREFIX = "search_note_mcp"
-# AgentCore drops custom headers unless the runtime allow-lists them.
-# agentic-work forwards the per-user VaultUser token in this header.
-USER_TOKEN_HEADER = "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Vault-Token"
-REQUEST_HEADER_CONFIGURATION = {"requestHeaderAllowlist": [USER_TOKEN_HEADER]}
+# The runtime validates the caller's Cognito token (CUSTOM_JWT inbound auth) and
+# passes ``Authorization`` through so search-note can forward it to ob-note.
+REQUEST_HEADER_CONFIGURATION = {"requestHeaderAllowlist": ["Authorization"]}
+
+
+def jwt_authorizer_configuration(config: dict[str, Any]) -> dict[str, Any]:
+    """Inbound JWT authorizer pointing at agentic-work's Cognito user pool.
+
+    Tokens are Cognito ID tokens (they carry the email); ``aud`` is the app
+    client id, so ``allowedAudience`` is used rather than ``allowedClients``.
+    """
+    pool = (config.get("cognito_user_pool_id") or "").strip()
+    region = (config.get("cognito_region") or config.get("region") or "us-west-2").strip()
+    audiences = [
+        str(x).strip() for x in (config.get("cognito_allowed_client_ids") or []) if str(x).strip()
+    ] or [(config.get("cognito_client_id") or "").strip()]
+    audiences = [a for a in audiences if a]
+    if not pool or not audiences:
+        raise RuntimeError(
+            "cognito_user_pool_id / cognito_client_id missing in config.json "
+            "(run agentic-work scripts/setup_cognito_gateway.py first)"
+        )
+    return {
+        "customJWTAuthorizer": {
+            "discoveryUrl": (
+                f"https://cognito-idp.{region}.amazonaws.com/{pool}"
+                "/.well-known/openid-configuration"
+            ),
+            "allowedAudience": audiences,
+        }
+    }
 
 
 def load_config() -> dict[str, Any]:
@@ -92,6 +119,15 @@ def load_config() -> dict[str, Any]:
         config.setdefault("ob_docs_url", sharing)
         if parent.get("s3_bucket"):
             config.setdefault("s3_bucket", parent["s3_bucket"])
+        # Cognito user pool (owned by agentic-work) that the runtime's JWT authorizer trusts.
+        for key in (
+            "cognito_user_pool_id",
+            "cognito_region",
+            "cognito_client_id",
+            "cognito_allowed_client_ids",
+        ):
+            if parent.get(key):
+                config.setdefault(key, parent[key])
 
     # Local aliases used by vault_client
     if config.get("project_name") and not config.get("projectName"):
@@ -608,6 +644,16 @@ def find_agent_runtime_by_name(control, name: str) -> Optional[dict]:
             return None
 
 
+def remove_runtime_resource_policy(control, agent_runtime_arn: str) -> None:
+    """AgentCore refuses authorizerConfiguration changes while a policy is attached."""
+    try:
+        control.delete_resource_policy(resourceArn=agent_runtime_arn)
+        print("✓ Removed resource policy from MCP Runtime")
+    except ClientError as e:
+        if e.response["Error"]["Code"] != "ResourceNotFoundException":
+            raise
+
+
 def put_runtime_resource_policy(
     control,
     *,
@@ -677,6 +723,7 @@ def create_agent_runtime_func(
             roleArn=agent_runtime_role,
             protocolConfiguration={"serverProtocol": "MCP"},
             requestHeaderConfiguration=REQUEST_HEADER_CONFIGURATION,
+            authorizerConfiguration=jwt_authorizer_configuration(config),
             environmentVariables=env_vars,
             platformVersion="V2",
         )
@@ -731,6 +778,7 @@ def update_agent_runtime_func(
             networkConfiguration={"networkMode": "PUBLIC"},
             protocolConfiguration={"serverProtocol": "MCP"},
             requestHeaderConfiguration=REQUEST_HEADER_CONFIGURATION,
+            authorizerConfiguration=jwt_authorizer_configuration(config),
             environmentVariables=env_vars,
             platformVersion="V2",
         )
@@ -766,6 +814,7 @@ def create_agent_runtime() -> bool:
 
         print("\n2. Creating/updating Agent Runtime...")
         if existing:
+            remove_runtime_resource_policy(client, existing["agentRuntimeArn"])
             print(f"Updating agent runtime: {runtime_name}")
             agent_runtime_arn = update_agent_runtime_func(
                 config, repository_name, existing["agentRuntimeId"], image_tag
@@ -781,11 +830,9 @@ def create_agent_runtime() -> bool:
             return False
 
         url = mcp_runtime_url(agent_runtime_arn, aws_region)
-        put_runtime_resource_policy(
-            client,
-            agent_runtime_arn=agent_runtime_arn,
-            account_id=str(config["accountId"]),
-        )
+        # JWT-authorized runtime: callers are authenticated by their Cognito token,
+        # so no account-wide IAM resource policy is attached (it would also block
+        # later authorizerConfiguration updates).
 
         update_config("agent_runtime_arn", agent_runtime_arn)
         update_config("agent_runtime_name", runtime_name)

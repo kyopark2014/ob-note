@@ -14,13 +14,16 @@ import urllib.parse
 import urllib.request
 from urllib.parse import urlparse
 
-import boto3
-from botocore.config import Config
-from botocore.exceptions import ClientError
 from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
-from application import session_cookie, utils, vault_agent_auth, vault_user_token
+from application import (
+    cognito_federation,
+    session_cookie,
+    utils,
+    vault_agent_auth,
+)
 
 from application import allow_list  # noqa: E402
 
@@ -29,7 +32,6 @@ logger = logging.getLogger("routes_auth")
 router = APIRouter(prefix="/api", tags=["session"])
 
 TOKENINFO_URL = "https://oauth2.googleapis.com/tokeninfo"
-_COGNITO_RETRY_CONFIG = Config(retries={"max_attempts": 5, "mode": "adaptive"})
 
 
 class SessionRequest(BaseModel):
@@ -40,18 +42,6 @@ class SessionRequest(BaseModel):
     access_token: str | None = Field(
         default=None,
         description="Google OAuth access token",
-    )
-    username: str | None = Field(
-        default=None,
-        min_length=1,
-        max_length=128,
-        description="Cognito username",
-    )
-    password: str | None = Field(
-        default=None,
-        min_length=1,
-        max_length=256,
-        description="Cognito password",
     )
     user_id: str | None = Field(
         default=None,
@@ -68,24 +58,11 @@ class SessionResponse(BaseModel):
 
 
 class PublicConfigResponse(BaseModel):
-    auth_mode: str = "google"
     google_client_id: str
     local_auth_bypass: bool
     sharing_url: str
     project_name: str = "ob-note"
-    cognito_admin_username: str = ""
-
-
-def _auth_mode() -> str:
-    cfg = utils.load_config()
-    mode = (cfg.get("auth_mode") or "").strip().lower()
-    if mode in {"google", "cognito"}:
-        return mode
-    if (cfg.get("cognito_user_pool_id") or "").strip() and not (
-        cfg.get("google_client_id") or ""
-    ).strip():
-        return "cognito"
-    return "google"
+    cognito_login: bool = False
 
 
 def _google_client_id() -> str:
@@ -94,85 +71,6 @@ def _google_client_id() -> str:
     if not client_id:
         raise HTTPException(status_code=500, detail="google_client_id is not configured")
     return client_id
-
-
-def _cognito_settings() -> tuple[str, str, str]:
-    cfg = utils.load_config()
-    user_pool_id = (cfg.get("cognito_user_pool_id") or "").strip()
-    client_id = (cfg.get("cognito_client_id") or "").strip()
-    cognito_region = (
-        cfg.get("cognito_region") or cfg.get("region") or "us-west-2"
-    ).strip()
-    if not user_pool_id or not client_id:
-        raise HTTPException(
-            status_code=503,
-            detail="Cognito is not configured. Run installer.py to create the User Pool.",
-        )
-    return user_pool_id, client_id, cognito_region
-
-
-def _authenticate_with_cognito(username: str, password: str) -> str:
-    """Authenticate with Cognito and return the verified Username."""
-    _user_pool_id, client_id, cognito_region = _cognito_settings()
-    client = boto3.client(
-        "cognito-idp",
-        region_name=cognito_region,
-        config=_COGNITO_RETRY_CONFIG,
-    )
-    try:
-        response = client.initiate_auth(
-            ClientId=client_id,
-            AuthFlow="USER_PASSWORD_AUTH",
-            AuthParameters={
-                "USERNAME": username,
-                "PASSWORD": password,
-            },
-        )
-    except ClientError as e:
-        err = e.response.get("Error", {}) or {}
-        code = err.get("Code", "") or ""
-        cognito_message = err.get("Message", "") or ""
-        logger.warning(
-            "Cognito auth failed for %s: %s (%s)",
-            username,
-            code,
-            cognito_message or type(e).__name__,
-        )
-        if code in (
-            "NotAuthorizedException",
-            "UserNotFoundException",
-            "UserNotConfirmedException",
-            "PasswordResetRequiredException",
-        ):
-            raise HTTPException(status_code=401, detail="Invalid username or password")
-        if code == "InvalidParameterException":
-            raise HTTPException(
-                status_code=400, detail="Invalid authentication parameters"
-            )
-        raise HTTPException(status_code=502, detail="Authentication service error")
-
-    challenge = response.get("ChallengeName")
-    if challenge:
-        raise HTTPException(
-            status_code=403,
-            detail=f"Additional authentication required: {challenge}",
-        )
-    auth_result = response.get("AuthenticationResult") or {}
-    access_token = (auth_result.get("AccessToken") or "").strip()
-    if not access_token:
-        raise HTTPException(status_code=401, detail="Authentication failed")
-
-    try:
-        user = client.get_user(AccessToken=access_token)
-    except ClientError as e:
-        code = e.response.get("Error", {}).get("Code", "")
-        logger.warning("Cognito GetUser failed after login: %s", code)
-        raise HTTPException(status_code=401, detail="Authentication failed")
-
-    verified = (user.get("Username") or "").strip()
-    if not verified:
-        raise HTTPException(status_code=401, detail="Authentication failed")
-    return verified
 
 
 def _env_bypass_flag() -> bool:
@@ -317,8 +215,8 @@ def _token_from_request(request: Request) -> str | None:
 def _shared_hmac_user_auth_enabled() -> bool:
     """Whether the shared ``VaultAgent`` HMAC may still identify a user.
 
-    Secure by default: as soon as per-user ``VaultUser`` tokens can be verified
-    (``VAULT_USER_TOKEN_PUBKEY`` is set) the shared HMAC stops identifying
+    Secure by default: as soon as per-user Cognito tokens can be verified
+    (``cognito_user_pool_id`` is configured) the shared HMAC stops identifying
     users, because any holder of that secret could sign for any ``uid``.
     ``VAULT_AGENT_HMAC_USER_AUTH=on`` keeps it as an explicit, temporary
     rollout escape hatch; ``off`` closes it even without a public key.
@@ -328,7 +226,7 @@ def _shared_hmac_user_auth_enabled() -> bool:
         return True
     if value in ("off", "0", "false", "no", "disabled"):
         return False
-    return not (os.environ.get("VAULT_USER_TOKEN_PUBKEY") or "").strip()
+    return not cognito_federation.is_configured()
 
 
 def _resolve_user_id(request: Request) -> str | None:
@@ -336,7 +234,7 @@ def _resolve_user_id(request: Request) -> str | None:
     if user_id:
         return user_id
     authorization = request.headers.get("authorization")
-    user_id = vault_user_token.verify_authorization(authorization)
+    user_id = cognito_federation.verify_authorization(authorization)
     if user_id:
         return user_id
     if not _shared_hmac_user_auth_enabled():
@@ -345,7 +243,7 @@ def _resolve_user_id(request: Request) -> str | None:
     if uid:
         logger.warning(
             "shared VaultAgent HMAC accepted for %s: legacy path, set "
-            "VAULT_USER_TOKEN_PUBKEY to retire it", uid,
+            "configuring Cognito to retire it", uid,
         )
     return uid
 
@@ -368,11 +266,11 @@ def _ensure_user_on_login(user_id: str) -> None:
 
 
 def _session_user_allowed(user_id: str, request: Request) -> bool:
-    """Re-check sessions against the allow-list on every request (google mode).
+    """Re-check sessions against the allow-list on every request.
 
-    Cognito mode and the loopback dev bypass authenticate by their own means.
+    The loopback dev bypass authenticates by its own means.
     """
-    if _auth_mode() != "google" or local_auth_bypass_enabled(request):
+    if local_auth_bypass_enabled(request):
         return True
     return allow_list.is_allowed_user(user_id)
 
@@ -425,12 +323,11 @@ def get_public_config(request: Request) -> PublicConfigResponse:
     cfg = utils.load_config()
     raw_project = (cfg.get("projectName") or "ob-note").strip() or "ob-note"
     return PublicConfigResponse(
-        auth_mode=_auth_mode(),
         google_client_id=(cfg.get("google_client_id") or "").strip(),
         local_auth_bypass=local_auth_bypass_enabled(request),
         sharing_url=utils.sharing_url(),
         project_name="OB Note" if raw_project == "ob-note" else raw_project,
-        cognito_admin_username=(cfg.get("cognito_admin_username") or "").strip(),
+        cognito_login=cognito_federation.is_configured(),
     )
 
 
@@ -464,47 +361,22 @@ def get_session(request: Request) -> SessionResponse:
 def set_session(
     request: Request, body: SessionRequest, response: Response
 ) -> SessionResponse:
-    """Create session via Google token, Cognito credentials, or local bypass."""
+    """Local bypass only; real sign-in is the Cognito Hosted UI (Google federation)."""
     credential = (body.credential or "").strip()
     access_token = (body.access_token or "").strip()
-    username = (body.username or "").strip()
-    password = body.password or ""
     local_user_id = (body.user_id or "").strip()
 
-    if username and password:
-        user_id = _authenticate_with_cognito(username, password)
-        _set_user_cookie(response, request, user_id)
-        _ensure_user_on_login(user_id)
-        return SessionResponse(
-            user_id=user_id,
-            sharing_url=utils.sharing_url(),
-            authenticated=True,
-        )
-
     if credential or access_token:
-        try:
-            if credential:
-                idinfo = verify_google_token(credential, _google_client_id())
-            else:
-                idinfo = verify_google_access_token(access_token, _google_client_id())
-        except ValueError as e:
-            logger.warning("Google login rejected: %s", e)
-            raise HTTPException(status_code=401, detail="Invalid Google credential") from e
-
-        user_id = allow_list.require_allowed_user(idinfo["email"])
-        _set_user_cookie(response, request, user_id)
-        _ensure_user_on_login(user_id)
-        return SessionResponse(
-            user_id=user_id,
-            sharing_url=utils.sharing_url(),
-            authenticated=True,
+        raise HTTPException(
+            status_code=410,
+            detail="Direct Google sign-in was removed; use /api/session/cognito/login",
         )
 
     if not local_auth_bypass_enabled(request):
         raise HTTPException(
             status_code=403,
             detail=(
-                "Provide Google credentials, Cognito username/password, "
+                "Sign in via /api/session/cognito/login, "
                 "or enable local auth bypass"
             ),
         )
@@ -527,3 +399,73 @@ def clear_session(request: Request, response: Response) -> dict:
         secure=_cookie_secure(request),
     )
     return {"ok": True}
+
+
+# ------------------------------------------------ Cognito (Google federation) login
+def _cognito_redirect_uri(request: Request) -> str:
+    sharing = utils.sharing_url()
+    if sharing.startswith("https://") and not local_auth_bypass_enabled(request):
+        return f"{sharing}/api/session/cognito/callback"
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    scheme = "https" if _cookie_secure(request) else "http"
+    return f"{scheme}://{host}/api/session/cognito/callback"
+
+
+@router.get("/session/cognito/logout")
+def cognito_logout(request: Request) -> RedirectResponse:
+    """End the Cognito Hosted UI session, then return to the app root."""
+    home = _cognito_redirect_uri(request).rsplit("/api/", 1)[0] + "/"
+    if not cognito_federation.is_configured() or local_auth_bypass_enabled(request):
+        return RedirectResponse("/", status_code=302)
+    return RedirectResponse(cognito_federation.build_logout_url(home), status_code=302)
+
+
+@router.get("/session/cognito/login")
+def cognito_login(request: Request) -> RedirectResponse:
+    if not cognito_federation.is_configured():
+        raise HTTPException(status_code=503, detail="Cognito is not configured")
+    url, state_cookie = cognito_federation.build_login(_cognito_redirect_uri(request))
+    resp = RedirectResponse(url, status_code=302)
+    resp.set_cookie(
+        key=cognito_federation.STATE_COOKIE,
+        value=state_cookie,
+        max_age=cognito_federation.STATE_MAX_AGE_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=_cookie_secure(request),
+        path="/api/session/cognito",
+    )
+    return resp
+
+
+@router.get("/session/cognito/callback")
+def cognito_callback(
+    request: Request,
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+) -> RedirectResponse:
+    def fail(msg: str) -> RedirectResponse:
+        r = RedirectResponse("/?login_error=" + urllib.parse.quote(msg), status_code=302)
+        r.delete_cookie(cognito_federation.STATE_COOKIE, path="/api/session/cognito")
+        return r
+
+    if error or not code or not state:
+        return fail("로그인에 실패했습니다.")
+    try:
+        claims = cognito_federation.finish_login(
+            state, code, request.cookies.get(cognito_federation.STATE_COOKIE) or ""
+        )
+    except ValueError as e:
+        logger.warning("Cognito login rejected: %s", e)
+        return fail("로그인에 실패했습니다.")
+    try:
+        user_id = allow_list.require_allowed_user(claims["email"])
+    except HTTPException as e:
+        return fail(str(e.detail))
+    redirect = RedirectResponse("/", status_code=302)
+    redirect.delete_cookie(cognito_federation.STATE_COOKIE, path="/api/session/cognito")
+    _set_user_cookie(redirect, request, user_id)
+    _ensure_user_on_login(user_id)
+    logger.info("Cognito (Google) login success: %s", user_id)
+    return redirect

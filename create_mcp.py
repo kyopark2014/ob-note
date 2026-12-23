@@ -428,6 +428,29 @@ def find_agent_runtime_by_name(control, name: str) -> Optional[dict]:
             return None
 
 
+def jwt_authorizer_configuration(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Inbound CUSTOM_JWT authorizer for agentic-work's Cognito user pool (ID tokens)."""
+    pool = (cfg.get("cognito_user_pool_id") or "").strip()
+    region = (cfg.get("cognito_region") or cfg.get("region") or "us-west-2").strip()
+    audiences = [str(x).strip() for x in (cfg.get("cognito_allowed_client_ids") or []) if str(x).strip()]
+    if not audiences and (cfg.get("cognito_client_id") or "").strip():
+        audiences = [cfg["cognito_client_id"].strip()]
+    if not pool or not audiences:
+        raise SystemExit(
+            "cognito_user_pool_id / cognito_client_id missing in config.json "
+            "(run agentic-work/installer.py first)"
+        )
+    return {
+        "customJWTAuthorizer": {
+            "discoveryUrl": (
+                f"https://cognito-idp.{region}.amazonaws.com/{pool}"
+                "/.well-known/openid-configuration"
+            ),
+            "allowedAudience": audiences,
+        }
+    }
+
+
 def create_or_update_mcp_runtime(
     control,
     target: McpTarget,
@@ -451,17 +474,17 @@ def create_or_update_mcp_runtime(
         "OB_DOCS_URL": ob_docs_url.rstrip("/"),
         "SHARING_URL": ob_docs_url.rstrip("/"),
     }
-    # agentic-work forwards the per-user VaultUser token in this custom header.
-    request_header_configuration = {
-        "requestHeaderAllowlist": [
-            "X-Amzn-Bedrock-AgentCore-Runtime-Custom-Vault-Token"
-        ]
-    }
+    # Inbound auth is CUSTOM_JWT (agentic-work's Cognito); the caller's Bearer ID
+    # token is forwarded to the vault API, which verifies it again.
+    request_header_configuration = {"requestHeaderAllowlist": ["Authorization"]}
+    authorizer_configuration = jwt_authorizer_configuration(load_config())
 
     existing = find_agent_runtime_by_name(control, name)
     if existing:
         runtime_id = existing["agentRuntimeId"]
         logger.info("Updating existing runtime: %s (%s)", name, runtime_id)
+        # AgentCore refuses authorizerConfiguration changes while a policy is attached.
+        remove_runtime_resource_policy(control, existing["agentRuntimeArn"])
         response = control.update_agent_runtime(
             agentRuntimeId=runtime_id,
             description=target.description,
@@ -471,6 +494,7 @@ def create_or_update_mcp_runtime(
             roleArn=role_arn,
             networkConfiguration={"networkMode": "PUBLIC"},
             protocolConfiguration={"serverProtocol": "MCP"},
+            authorizerConfiguration=authorizer_configuration,
             requestHeaderConfiguration=request_header_configuration,
             environmentVariables=env_vars,
             platformVersion="V2",
@@ -487,6 +511,7 @@ def create_or_update_mcp_runtime(
             networkConfiguration={"networkMode": "PUBLIC"},
             roleArn=role_arn,
             protocolConfiguration={"serverProtocol": "MCP"},
+            authorizerConfiguration=authorizer_configuration,
             requestHeaderConfiguration=request_header_configuration,
             environmentVariables=env_vars,
             platformVersion="V2",
@@ -537,36 +562,13 @@ def create_or_update_use_vault_mcp_runtime(
     }
 
 
-def put_runtime_resource_policy(
-    control,
-    *,
-    agent_runtime_arn: str,
-    account_id: str,
-) -> None:
-    """Allow same-account principals to InvokeAgentRuntime (no Gateway)."""
-    policy = {
-        "Version": "2012-10-17",
-        "Statement": [
-            {
-                "Sid": "AllowInvokeFromAccount",
-                "Effect": "Allow",
-                "Principal": {"AWS": f"arn:aws:iam::{account_id}:root"},
-                "Action": [
-                    "bedrock-agentcore:InvokeAgentRuntime",
-                    "bedrock-agentcore:InvokeAgentRuntimeForUser",
-                ],
-                "Resource": agent_runtime_arn,
-            }
-        ],
-    }
+def remove_runtime_resource_policy(control, agent_runtime_arn: str) -> None:
     try:
-        control.put_resource_policy(
-            resourceArn=agent_runtime_arn,
-            policy=json.dumps(policy),
-        )
-        logger.info("Resource policy set on MCP Runtime")
+        control.delete_resource_policy(resourceArn=agent_runtime_arn)
+        logger.info("Removed resource policy from MCP Runtime")
     except ClientError as e:
-        logger.warning("Could not put resource policy on MCP Runtime: %s", e)
+        if e.response["Error"]["Code"] != "ResourceNotFoundException":
+            raise
 
 
 def sync_mcp_package_config(
@@ -639,13 +641,6 @@ def deploy_one_mcp(
         repository=repository,
         image_tag=image_tag,
         ob_docs_url=ob_docs_url,
-    )
-
-    logger.info("[4/4] Resource policy (account invoke)")
-    put_runtime_resource_policy(
-        control,
-        agent_runtime_arn=mcp_info["agent_runtime_arn"],
-        account_id=account_id,
     )
 
     prefix = target.config_prefix

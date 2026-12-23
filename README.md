@@ -154,12 +154,12 @@ data/
 | GET | `/api/agent/note-meta?path=` | 에이전트 칩용 노트 메타 |
 | POST | `/api/agent/chat` | Open Agent SSE (`token` / `tool` / `note_updated` / `done`) |
 
-인증: `agent_user_id` 쿠키, `Authorization: Bearer <session>`, 또는 AgentCore용 `Authorization: VaultAgent v1.<payload>.<sig>` (`ob-note/vault-agent-token`).
+인증: `agent_user_id` 쿠키, `Authorization: Bearer <session>`, 또는 **Cognito ID token** (`Authorization: Bearer <Cognito ID token>`, JWKS로 검증). 레거시 `VaultAgent` HMAC은 Cognito가 설정되면 기본 비활성입니다.
 
 - Secrets Manager 키: `ob-note/session-signing-key` (웹 세션)
 - Secrets Manager 키: `ob-note/vault-agent-token` (use-vault skill / AgentCore)
 - 또는 환경변수 `SESSION_SIGNING_KEY` / `VAULT_AGENT_TOKEN`
-- 미인증 시 같은 앱의 Google 로그인 UI 표시
+- 미인증 시 같은 앱의 로그인 UI 표시 (Cognito Hosted UI → Google federation)
 - `/s/*` 공개 viewer만 세션 없이 접근 가능
 
 Open Agent 사용법·동작은 [Agent로 Note 수정하기](#agent로-note-수정하기)를 보세요.
@@ -273,7 +273,7 @@ SSE 이벤트 예: `session`, `token`, `text`, `tool`, `tool_result`, `note_upda
 | **MCP + Skills** | MCP 클라이언트·AgentCore 앱 (권장) | [`MCP/use-vault/`](MCP/use-vault/) — `vault_*` 도구 + `skill://my-vaults/SKILL.md` |
 | **search-note MCP** | Notes 그래프 검색 | [`MCP/search-note/`](MCP/search-note/) + [`create_mcp.py`](create_mcp.py) |
 
-인증: Secrets Manager `ob-note/vault-agent-token` (또는 동일 값의 `agentic-work/vault-agent-token`) → `Authorization: VaultAgent …`.
+인증: 두 MCP Runtime은 **CUSTOM_JWT**(agentic-work가 만든 Cognito User Pool)로 보호됩니다. 호출자는 `Authorization: Bearer <Cognito ID token>`을 보내고, MCP는 이 토큰을 그대로 vault API로 전달하며 ob-note가 JWKS로 검증해 사용자(email)를 결정합니다. 기존 VaultUser(Ed25519) 토큰 흐름은 제거되었습니다.
 
 워크플로 지침(폴더 규약·합니다체·deep link·Open Agent `VAULT_WRITE`)은  
 [`MCP/use-vault/skills/my-vaults/SKILL.md`](MCP/use-vault/skills/my-vaults/SKILL.md)가 **단일 소스**입니다.  
@@ -293,13 +293,13 @@ harness-work의 KB MCP는 **Gateway + Runtime**이지만, OB Note는 **Runtime M
 | [`create_mcp.py`](create_mcp.py) | 멀티 타겟 MCP 배포 헬퍼 (`--target use-vault\|search-note\|all`) |
 
 MCP 서버는 vault 저장소를 직접 열지 않고 `OB_DOCS_URL`의 HTTP API를 호출합니다.  
-도구마다 **`actor_id`**(계정 email/login id)가 필수이며, Runtime은 `VAULT_AGENT_TOKEN`(Secrets Manager `ob-note/vault-agent-token`)으로 `Authorization: VaultAgent …`를 서명합니다.
+도구마다 **`actor_id`**(계정 email/login id)가 필수이며, Runtime은 호출자의 `Authorization: Bearer <Cognito ID token>`(`requestHeaderAllowlist: ["Authorization"]`)을 vault API로 전달합니다.
 
 ```text
-Other app (SigV4)
-  → AgentCore Runtime MCP  URL  (use_vault_mcp_url / search_note_mcp_url)
+Other app (Bearer Cognito ID token)
+  → AgentCore Runtime MCP (CUSTOM_JWT)  URL  (use_vault_mcp_url / search_note_mcp_url)
        → MCP tools (+ actor_id)
-            → https://vault…/api/files|search|graph  (VaultAgent HMAC)
+            → https://vault…/api/files|search|graph  (Bearer 전달 → ob-note가 JWKS 검증)
                  → {actor_id}/vault/…
 ```
 
@@ -340,18 +340,18 @@ python MCP/search-note/uninstaller.py --yes
 
 수행 내용 (타겟별):
 
-1. `ob-note/vault-agent-token` secret ensure  
+1. Cognito 설정(`cognito_user_pool_id`, `cognito_client_id`, `cognito_allowed_client_ids`)을 상위 `config.json`에서 읽음  
 2. IAM role `role-{target}-mcp-for-ob-note-{region}` (ECR pull, Secrets, logs)  
 3. `MCP/<target>` 이미지 빌드 → ECR `use_vault` / `search_note`  
 4. AgentCore Runtime 생성/갱신 (`serverProtocol=MCP`, `networkMode=PUBLIC`)  
-5. 계정 root에 `InvokeAgentRuntime` resource policy (Gateway 없이 동일 계정 호출 허용)  
+5. `authorizerConfiguration`(CUSTOM_JWT, discovery URL + `allowedAudience`) 적용. 기존 resource policy가 붙어 있으면 먼저 제거한 뒤 갱신 (policy가 있으면 authorizer를 바꿀 수 없음)  
 6. `config.json`에 `{use_vault|search_note}_mcp_runtime_arn` / `_url` 등 저장  
 
-Runtime 엔드포인트는 **IAM SigV4**입니다. `remote_mcp`처럼 서명 없는 HTTP 클라이언트는 **403**이 납니다.
+Runtime 엔드포인트는 **CUSTOM_JWT**입니다. 유효한 Cognito **ID token**(`aud` = 허용된 app client)이 없으면 **401/403**이 납니다. SigV4 호출은 더 이상 지원하지 않습니다 (Gateway target으로도 붙이지 않고 agent가 직접 연결).
 
 #### 다른 앱 설정 (`mcp.json`)
 
-배포 후 `config.json`의 `use_vault_mcp_url` / `search_note_mcp_url`을 씁니다. 클라이언트는 `auth_type: aws_sigv4` + 서비스 `bedrock-agentcore`로 요청을 서명해야 합니다 (agentic-work websearch Gateway와 동일한 형식).
+배포 후 `config.json`의 `use_vault_mcp_url` / `search_note_mcp_url`을 씁니다. 클라이언트는 로그인한 사용자의 Cognito ID token을 `Authorization: Bearer` 헤더로 보내야 합니다.
 
 ```json
 {
@@ -359,16 +359,12 @@ Runtime 엔드포인트는 **IAM SigV4**입니다. `remote_mcp`처럼 서명 없
     "use-vault": {
       "type": "streamable_http",
       "url": "https://bedrock-agentcore.us-west-2.amazonaws.com/runtimes/arn%3Aaws%3Abedrock-agentcore%3Aus-west-2%3AACCOUNT%3Aruntime%2Fuse_vault-XXXX/invocations?qualifier=DEFAULT",
-      "auth_type": "aws_sigv4",
-      "auth_region": "us-west-2",
-      "auth_service": "bedrock-agentcore"
+      "headers": { "Authorization": "Bearer <Cognito ID token>" }
     },
     "search-note": {
       "type": "streamable_http",
       "url": "https://bedrock-agentcore.us-west-2.amazonaws.com/runtimes/arn%3Aaws%3Abedrock-agentcore%3Aus-west-2%3AACCOUNT%3Aruntime%2Fsearch_note-XXXX/invocations?qualifier=DEFAULT",
-      "auth_type": "aws_sigv4",
-      "auth_region": "us-west-2",
-      "auth_service": "bedrock-agentcore"
+      "headers": { "Authorization": "Bearer <Cognito ID token>" }
     }
   }
 }
@@ -378,11 +374,9 @@ Runtime 엔드포인트는 **IAM SigV4**입니다. `remote_mcp`처럼 서명 없
 |------|-----|
 | `type` | `streamable_http` |
 | `url` | `config.json` → `use_vault_mcp_url` 또는 `search_note_mcp_url` |
-| `auth_type` | `aws_sigv4` |
-| `auth_region` | Runtime 리전 (기본 `us-west-2`) |
-| `auth_service` | `bedrock-agentcore` |
+| `headers.Authorization` | `Bearer <Cognito ID token>` (access token 아님: email claim 필요) |
 
-호출 principal에는 `bedrock-agentcore:InvokeAgentRuntime` (해당 Runtime ARN)이 필요합니다.  
+토큰의 `aud`가 `cognito_allowed_client_ids`에 있어야 합니다.  
 도구 호출 시 **`actor_id`에 vault 소유자 email**을 넘기세요.  
 로컬: [`MCP/use-vault/README.md`](MCP/use-vault/README.md), [`MCP/search-note/README.md`](MCP/search-note/README.md).
 
@@ -528,102 +522,50 @@ python installer.py
 
 installer가 `route53_profile`(`stock`)으로 ACM 검증 CNAME과 A/AAAA alias를 자동 등록합니다.
 
-Google OAuth 콘솔 Authorized JavaScript origin에 `https://vault.my-agentic-ai.click` 을 추가하세요.
+Google OAuth 콘솔의 **Authorized redirect URI**에 Cognito 도메인의 `https://<cognito_domain>.auth.<region>.amazoncognito.com/oauth2/idpresponse` 를 등록하세요 (Cognito가 Google로 보내는 redirect URI).
 
 ### 인증하기
 
-installer는 `config.json`의 `google_client_id` 유무에 따라 인증 방식을 정합니다.
+웹 로그인은 **Cognito Hosted UI (Authorization Code + PKCE) → Google federation** 하나로 통일되었습니다. Google에 직접 붙는 경로(GIS credential / access token)는 제거되었고 `POST /api/session`에 `credential`/`access_token`을 보내면 **410**이 반환됩니다.
 
-| 조건 | `auth_mode` | 로그인 |
-|---|---|---|
-| `google_client_id` 있음 | `google` | Google OAuth |
-| `google_client_id` 없음 | 대화형 선택 → `google` 또는 `cognito` | Google 또는 Cognito `admin` |
-
-#### Google 인증
-
-`google_client_id`가 있으면 Google OAuth를 사용합니다. 없으면 installer가 Google을 선택했을 때 client ID를 물어봅니다.
+- Cognito User Pool은 **agentic-work**가 생성합니다 (`agentic-work/scripts/setup_cognito_gateway.py`: User Pool `agentic-work-users`, Google IdP, Hosted UI 도메인, app client `agentic-work-web` / `ob-note-web`). 이 스크립트가 ob-note의 `config.json`에 `cognito_*` 값을 기록합니다.
+- `agentic-work/installer.py`가 `scripts/setup_cognito_gateway.py`를 자동 실행합니다 (이미 구성돼 있으면 skip). Google OAuth client secret은 Secrets Manager `agentic-work/google-oauth-client`에 저장되며, 없으면 설치 중 한 번 입력을 받습니다.
+- Google IdP attribute mapping에 `email`, **`email_verified`**, `name`, `picture`, `username`이 포함되어야 합니다.
+- agentic-work와 ob-note는 **같은 User Pool**을 쓰므로, 같은 Cognito ID token으로 use-vault / search-note MCP도 인증합니다.
 
 ```json
 {
-  "auth_mode": "google",
-  "google_client_id": "123456789-xxxx.apps.googleusercontent.com"
+  "cognito_user_pool_id": "us-west-2_XXXXXXXXX",
+  "cognito_region": "us-west-2",
+  "cognito_domain": "agentic-work-<account>",
+  "cognito_client_id": "<ob-note-web client id>",
+  "cognito_allowed_client_ids": ["<ob-note-web>", "<agentic-work-web>"]
 }
 ```
 
-프론트는 GIS로 access token을 받은 뒤 세션을 만듭니다.
-
-```ts
-// web: Google access token → 세션 쿠키
-await api.setSessionWithAccessToken(accessToken);
-// POST /api/session  { "access_token": "..." }
-```
-
-백엔드는 tokeninfo로 audience를 검증한 뒤 email을 `user_id`로 씁니다.
-허용 계정은 DynamoDB `ob-note`의 `APP#allowlist` 항목이 기준이고, 항목이 없을 때만 `allowlist.json`으로 시드합니다.
-관리 API는 `GET/POST/DELETE /api/allowlist`이며 admin(`admin_emails` 또는 기본 `kyopark2014@gmail.com`)만 호출할 수 있습니다.
-
-```python
-# application/api/routes_auth.py
-idinfo = verify_google_access_token(access_token, google_client_id)
-user_id = allow_list.require_allowed_user(idinfo["email"])
-```
-
-#### Cognito 인증
-
-`google_client_id`가 없을 때 Cognito를 선택하면 User Pool·App Client·`admin` 사용자를 만들고, admin 비밀번호는 Secrets Manager에만 저장합니다 (config.json에 평문 저장 안 함).
+로그인 흐름:
 
 ```text
-Secret: ob-note/cognito-admin-password
-Username: admin
+브라우저 → GET /api/session/cognito/login
+        → (PKCE, 서명된 state 쿠키 ob_cognito_login) Cognito Hosted UI → Google
+        → GET /api/session/cognito/callback?code&state
+        → code 교환 → ID token JWKS 검증 → allowlist 확인 → 세션 쿠키 → /
+        (실패 시 /?login_error=…)
 ```
 
-```json
-{
-  "auth_mode": "cognito",
-  "cognito_user_pool_id": "us-west-2_XXXXXXXXX",
-  "cognito_client_id": "xxxxxxxx",
-  "cognito_admin_username": "admin",
-  "cognito_region": "us-west-2"
-}
-```
+- 검증 (`application/cognito_federation.py`): RS256, issuer, audience(`cognito_allowed_client_ids` + `cognito_client_id`), `token_use=id`, `email` 필수, `email_verified`가 `false`면 거부.
+- 사용자 id는 소문자 email이며, 허용 계정은 DynamoDB `ob-note`의 `APP#allowlist` 항목이 기준입니다 (항목이 없을 때만 `allowlist.json`으로 시드). 관리 API는 `GET/POST/DELETE /api/allowlist`이며 admin(`admin_emails` 또는 기본 `kyopark2014@gmail.com`)만 호출할 수 있습니다.
+- `GET /api/config`의 `cognito_login`이 true일 때 로그인 버튼이 Cognito로 이동합니다 (`cognito_domain`이 앱 설정에 들어가 있어야 하므로 installer로 재배포가 필요합니다).
+- Cognito가 설정되면 레거시 HMAC(`VaultAgent`) 사용자 인증은 기본 비활성입니다.
+- VaultUser(Ed25519) 토큰 흐름과 `vault_user_token_public_key` 설정은 제거되었습니다.
 
-프론트는 ID/Password 폼으로 로그인합니다.
+**문제 해결**
 
-```ts
-// web: Cognito username/password → 세션 쿠키
-await api.loginWithCognito(username, password);
-// POST /api/session  { "username": "admin", "password": "..." }
-```
-
-백엔드는 Cognito `USER_PASSWORD_AUTH`로 검증합니다.
-
-```python
-# application/api/routes_auth.py
-client.initiate_auth(
-    ClientId=cognito_client_id,
-    AuthFlow="USER_PASSWORD_AUTH",
-    AuthParameters={"USERNAME": username, "PASSWORD": password},
-)
-user_id = client.get_user(AccessToken=access_token)["Username"]  # 예: admin
-```
-
-Self-signup은 비활성화되어 있습니다(`AllowAdminCreateUserOnly`). 추가 사용자는 [`add_user.py`](./add_user.py)로 등록합니다. `config.json`의 Cognito 설정을 읽어 영구 비밀번호로 사용자를 만든 뒤, Web UI와 동일한 `USER_PASSWORD_AUTH` 로그인까지 검증합니다.
-
-```bash
-# 대화형 (username·password 입력)
-python add_user.py
-
-# username만 지정 (password는 getpass로 숨김 입력)
-python add_user.py --username user01
-
-# 로그인 검증 생략
-python add_user.py --username user01 --skip-login-test
-
-# config 경로 지정
-python add_user.py --config config.json --username user01
-```
-
-비밀번호 정책: 최소 8자, 대문자·소문자·숫자 각 1자 이상 (기호 선택).
+| 증상 | 원인 / 조치 |
+|---|---|
+| Google `redirect_uri_mismatch` | Google 콘솔에 Cognito `/oauth2/idpresponse` redirect URI 등록 |
+| `/?login_error=…` + 로그 `Cognito login rejected: Email is not verified` | IdP mapping에 `email_verified`가 없던 때 생성된 federated 사용자(`Google_<sub>`)에 `email_verified=false`가 남음. mapping을 고친 뒤 해당 사용자를 삭제(`aws cognito-idp admin-delete-user`)하고 다시 로그인하면 재생성됨 |
+| 로그인 버튼이 "Cognito 로그인이 설정되지 않았습니다" | 배포된 앱 설정에 `cognito_domain` 누락 → installer 재배포 |
 
 로컬 개발만 `ALLOW_LOCAL_AUTH_BYPASS=1`로 User ID 입력을 허용합니다 (loopback).
 
@@ -632,7 +574,7 @@ python add_user.py --config config.json --username user01
 - 없으면 생성합니다. `accountId` / `region` / `s3_bucket` 등은 STS·기본값으로 채웁니다.
 - 버킷 기본값: `storage-for-ob-note-{account}-{region}`
 - `custom_domain` 기본값: `vault.my-agentic-ai.click` → `sharing_url`
-- 인증 키: `auth_mode`, `google_client_id` 또는 `cognito_*` (위 **인증하기** 참고)
+- 인증 키: `cognito_*` (위 **인증하기** 참고). agentic-work installer가 기록하므로 **agentic-work를 먼저 설치**해야 합니다
 
 ### installer가 수행하는 일
 

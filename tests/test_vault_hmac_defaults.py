@@ -39,17 +39,23 @@ def hmac_request(monkeypatch):
     vault_agent_auth.reset_vault_agent_token_cache()
 
 
-def test_server_rejects_shared_hmac_once_a_public_key_is_configured(hmac_request, monkeypatch):
+def _cognito_configured(monkeypatch, configured: bool):
+    from application import cognito_federation
+
+    monkeypatch.setattr(cognito_federation, "is_configured", lambda: configured)
+
+
+def test_server_rejects_shared_hmac_once_cognito_is_configured(hmac_request, monkeypatch):
     monkeypatch.delenv("VAULT_AGENT_HMAC_USER_AUTH", raising=False)
-    monkeypatch.setenv("VAULT_USER_TOKEN_PUBKEY", base64.urlsafe_b64encode(b"x" * 32).decode())
+    _cognito_configured(monkeypatch, True)
     assert routes_auth._resolve_user_id(hmac_request) is None
 
 
-def test_server_keeps_legacy_hmac_only_without_a_key_or_with_explicit_on(hmac_request, monkeypatch):
+def test_server_keeps_legacy_hmac_only_without_cognito_or_with_explicit_on(hmac_request, monkeypatch):
     monkeypatch.delenv("VAULT_AGENT_HMAC_USER_AUTH", raising=False)
-    monkeypatch.delenv("VAULT_USER_TOKEN_PUBKEY", raising=False)
+    _cognito_configured(monkeypatch, False)
     assert routes_auth._resolve_user_id(hmac_request) == "victim@x.com"  # not configured yet
-    monkeypatch.setenv("VAULT_USER_TOKEN_PUBKEY", base64.urlsafe_b64encode(b"x" * 32).decode())
+    _cognito_configured(monkeypatch, True)
     monkeypatch.setenv("VAULT_AGENT_HMAC_USER_AUTH", "on")
     assert routes_auth._resolve_user_id(hmac_request) == "victim@x.com"  # explicit rollout opt-in
     monkeypatch.setenv("VAULT_AGENT_HMAC_USER_AUTH", "off")
@@ -78,9 +84,18 @@ def test_mcp_signs_only_with_explicit_opt_in(subdir, monkeypatch):
 
 
 @pytest.mark.parametrize("subdir", ["use-vault", "search-note"])
-def test_forwarded_user_token_always_wins(subdir, monkeypatch):
+def test_forwarded_cognito_token_always_wins(subdir, monkeypatch):
     monkeypatch.setenv("VAULT_LEGACY_HMAC", "on")
     monkeypatch.setenv("VAULT_AGENT_TOKEN", "shared-secret")
     v = _load("vc", subdir)
-    v.set_caller_token_from_headers({v.CALLER_TOKEN_HEADER: "v1.p.s"})
-    assert v._auth_headers("whoever@x.com")["Authorization"] == "VaultUser v1.p.s"
+    v.set_caller_token_from_headers({"authorization": "Bearer eyJ.cognito.id"})
+    assert v._auth_headers("whoever@x.com")["Authorization"] == "Bearer eyJ.cognito.id"
+
+
+@pytest.mark.parametrize("subdir", ["use-vault", "search-note"])
+def test_non_bearer_authorization_is_not_forwarded(subdir, monkeypatch):
+    monkeypatch.delenv("VAULT_LEGACY_HMAC", raising=False)
+    v = _load("vc", subdir)
+    v.set_caller_token_from_headers({"authorization": "VaultUser v1.p.s"})
+    with pytest.raises(RuntimeError):
+        v._auth_headers("whoever@x.com")
