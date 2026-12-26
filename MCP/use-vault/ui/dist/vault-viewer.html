@@ -917,9 +917,9 @@ function countTree(nodes) {
 // ``empty``: nothing to explore (e.g. a text-only/compact tree result carries no
 // ``children``). Fullscreen would open onto a blank explorer, so hide 전체 보기.
 function inlineSummary(title, facts, empty = false) {
-  const action = empty
-    ? `<div class="k-empty k-muted">표시할 항목이 없습니다.</div>`
-    : (canFullscreen() ? `<button class="k-btn k-primary" data-act="expand">전체 보기</button>` : "");
+  // Nothing to show: render nothing so the host collapses the slot (same as an empty carousel).
+  if (empty) return "";
+  const action = canFullscreen() ? `<button class="k-btn k-primary" data-act="expand">전체 보기</button>` : "";
   return `<div class="vv-note"><div class="vv-title">${kit.esc(title)}</div>
     <div class="vv-facts k-caption k-faint">${facts.map((f) => `<span>${kit.esc(f)}</span>`).join("")}</div>
     <div class="vv-actions">${action}</div></div>`;
