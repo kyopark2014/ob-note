@@ -31,6 +31,13 @@ export type RecoverableBatchJob = {
   audioKey?: string;
 };
 
+export type RecoverJobDetail = {
+  jobName: string;
+  recordedAt: Date;
+  entries: BatchEntry[];
+  error?: string;
+};
+
 export type MeetingView = "live" | "batch";
 
 export type InterimState = {

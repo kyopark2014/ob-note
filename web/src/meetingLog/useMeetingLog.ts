@@ -32,6 +32,7 @@ import type {
   MeetingView,
   PendingBatchJob,
   RecoverableBatchJob,
+  RecoverJobDetail,
 } from "./types";
 
 type SpeakerGroup = { speaker: string; text: string; start: number };
@@ -112,6 +113,10 @@ export function useMeetingLog(userId: string | null) {
   const [recoverJobs, setRecoverJobs] = useState<RecoverableBatchJob[]>([]);
   const [recoverOpen, setRecoverOpen] = useState(false);
   const [recoverBusy, setRecoverBusy] = useState(false);
+  const [recoverDetails, setRecoverDetails] = useState<Record<string, RecoverJobDetail>>({});
+  const [selectedRecoverJobs, setSelectedRecoverJobs] = useState<string[]>([]);
+  const [sentRecoverJobs, setSentRecoverJobs] = useState<string[]>([]);
+  const recoverDetailCacheRef = useRef(new Map<string, Promise<RecoverJobDetail>>());
 
   const wantListenRef = useRef(false);
   const listeningRef = useRef(false);
@@ -134,6 +139,7 @@ export function useMeetingLog(userId: string | null) {
   /** Offset captured when the current segment's batch job is queued. */
   const pendingBatchOffsetRef = useRef(0);
   const seenFinalIdsRef = useRef(new Set<string>());
+  const interimGroupsRef = useRef<SpeakerGroup[]>([]);
   const socketRef = useRef<WebSocket | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -201,6 +207,7 @@ export function useMeetingLog(userId: string | null) {
     setResumeChoiceOpen(false);
     setConvertRequested(false);
     convertRequestedAtRef.current = 0;
+    interimGroupsRef.current = [];
     setInterim(null);
     // Tear down any in-flight capture without auto-batch for the previous user.
     try {
@@ -236,6 +243,10 @@ export function useMeetingLog(userId: string | null) {
 
     hydratedUserIdRef.current = null;
     setHydratedUserId(null);
+    recoverDetailCacheRef.current = new Map();
+    setRecoverDetails({});
+    setSelectedRecoverJobs([]);
+    setSentRecoverJobs([]);
 
     if (!userId) {
       setEntries([]);
@@ -717,9 +728,19 @@ export function useMeetingLog(userId: string | null) {
         },
       ];
     });
+    interimGroupsRef.current = [];
     setInterim(null);
     setStatus(`화자 ${speaker} 발화를 기록했습니다.`);
   }, []);
+
+  /** Keep the in-progress utterance so pausing or a dropped stream does not lose it. */
+  const commitInterim = useCallback(() => {
+    const groups = interimGroupsRef.current;
+    interimGroupsRef.current = [];
+    groups.forEach((group) => addEntry(group.text, group.speaker, group.start));
+    setInterim(null);
+    return groups.length > 0;
+  }, [addEntry]);
 
   const handleTranscriptPayload = useCallback(
     (payload: Record<string, unknown> | null) => {
@@ -749,8 +770,12 @@ export function useMeetingLog(userId: string | null) {
         const groups = splitBySpeaker(alternative);
         if (!groups.length) continue;
         if (result.IsPartial) {
+          interimGroupsRef.current = groups;
           if (viewRef.current !== "live") continue;
-          const preview = groups.map((g) => `[${g.speaker}] ${g.text}`).join(" ");
+          const preview =
+            groups.length === 1
+              ? groups[0]!.text
+              : groups.map((g) => `[${g.speaker}] ${g.text}`).join(" ");
           setInterim({ speaker: groups[0]!.speaker, text: preview });
           continue;
         }
@@ -1154,6 +1179,69 @@ export function useMeetingLog(userId: string | null) {
     userId,
   ]);
 
+  const fetchRecoverJobDetail = useCallback((job: RecoverableBatchJob) => {
+    const cache = recoverDetailCacheRef.current;
+    const cached = cache.get(job.jobName);
+    if (cached) return cached;
+    const request = (async (): Promise<RecoverJobDetail> => {
+      const fallbackAt = job.createdAt ? new Date(job.createdAt) : new Date();
+      try {
+        const jobUrl = `${MEETING_LOG_CONFIG.apiBatchJobUrl.replace(/\/$/, "")}/${encodeURIComponent(job.jobName)}`;
+        const res = await fetch(jobUrl, { cache: "no-store", credentials: "same-origin" });
+        const result = (await res.json().catch(() => ({}))) as {
+          status?: string;
+          detail?: string;
+          error?: string;
+          entries?: BatchEntry[];
+          fullText?: string;
+          createdAt?: string;
+          segmentOffset?: number;
+        };
+        if (result.status !== "COMPLETED") {
+          throw new Error(
+            result.detail || result.error || `변환 결과 조회 실패 (HTTP ${res.status})`,
+          );
+        }
+        const offset = Number(result.segmentOffset ?? job.segmentOffset ?? 0) || 0;
+        let entries = (Array.isArray(result.entries) ? result.entries : [])
+          .filter((entry) => String(entry.text || "").trim())
+          .map((entry) => ({
+            ...entry,
+            start:
+              entry.start != null && Number.isFinite(entry.start)
+                ? offset + Number(entry.start)
+                : offset,
+          }));
+        if (!entries.length && String(result.fullText || "").trim()) {
+          entries = [{ speaker: "A", text: String(result.fullText).trim(), start: offset }];
+        }
+        const created = result.createdAt ? new Date(result.createdAt) : fallbackAt;
+        return {
+          jobName: job.jobName,
+          recordedAt: Number.isNaN(created.getTime()) ? new Date() : created,
+          entries,
+        };
+      } catch (err) {
+        cache.delete(job.jobName);
+        return {
+          jobName: job.jobName,
+          recordedAt: fallbackAt,
+          entries: [],
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    })();
+    cache.set(job.jobName, request);
+    void request.then((detail) => {
+      if (recoverDetailCacheRef.current !== cache) return;
+      setRecoverDetails((prev) => ({ ...prev, [job.jobName]: detail }));
+      if (!detail.entries.length) {
+        setSelectedRecoverJobs((prev) => prev.filter((name) => name !== job.jobName));
+      }
+    });
+    return request;
+  }, []);
+
   const loadRecoverableJobs = useCallback(async () => {
     if (!userId) {
       setStatus("로그인 후 이전 변환을 불러올 수 있습니다.");
@@ -1173,12 +1261,20 @@ export function useMeetingLog(userId: string | null) {
       }
       const jobs = Array.isArray(data.jobs) ? data.jobs : [];
       setRecoverJobs(jobs);
+      setSelectedRecoverJobs([]);
       setRecoverOpen(true);
       setStatus(
         jobs.length
-          ? `이전 변환 ${jobs.length}건을 불러왔습니다.`
+          ? `변환 결과 ${jobs.length}건을 가져왔습니다. 노트로 보낼 결과를 선택하세요.`
           : "불러올 이전 변환이 없습니다.",
       );
+      const queue = jobs.filter((job) => job.status === "COMPLETED");
+      const worker = async () => {
+        for (let job = queue.shift(); job; job = queue.shift()) {
+          await fetchRecoverJobDetail(job);
+        }
+      };
+      void Promise.all([worker(), worker(), worker()]);
     } catch (err) {
       console.error(err);
       const raw = String(err instanceof Error ? err.message : err || "");
@@ -1186,7 +1282,18 @@ export function useMeetingLog(userId: string | null) {
     } finally {
       setRecoverBusy(false);
     }
-  }, [userId]);
+  }, [fetchRecoverJobDetail, userId]);
+
+  const toggleRecoverSelection = useCallback((jobName: string) => {
+    setSelectedRecoverJobs((prev) =>
+      prev.includes(jobName) ? prev.filter((name) => name !== jobName) : [...prev, jobName],
+    );
+  }, []);
+
+  const markRecoverJobsSent = useCallback((jobNames: string[]) => {
+    setSentRecoverJobs((prev) => [...new Set([...prev, ...jobNames])]);
+    setSelectedRecoverJobs((prev) => prev.filter((name) => !jobNames.includes(name)));
+  }, []);
 
   const importRecoverableJob = useCallback(
     async (jobName: string, opts?: { replace?: boolean }) => {
@@ -1302,10 +1409,11 @@ export function useMeetingLog(userId: string | null) {
       void releaseWakeLock();
       stopAudioCapture();
       closeSocket();
-      setInterim(null);
+      const committed = commitInterim();
       const ready = recordedSeconds(pcmChunksRef.current) >= 1;
       const hasAny =
         ready ||
+        committed ||
         recordedSeconds(allPcmChunksRef.current) >= 1 ||
         entriesRef.current.length > 0 ||
         batchEntriesRef.current.length > 0;
@@ -1326,7 +1434,14 @@ export function useMeetingLog(userId: string | null) {
         );
       }
     },
-    [clearPersistTimer, clearReconnectTimer, closeSocket, releaseWakeLock, stopAudioCapture],
+    [
+      clearPersistTimer,
+      clearReconnectTimer,
+      closeSocket,
+      commitInterim,
+      releaseWakeLock,
+      stopAudioCapture,
+    ],
   );
 
   const scheduleReconnect = useCallback(() => {
@@ -1340,14 +1455,14 @@ export function useMeetingLog(userId: string | null) {
 
   const handleStreamDrop = useCallback(() => {
     if (!wantListenRef.current) return;
-    setInterim(null);
+    commitInterim();
     setListening(true);
     setStatus(
       "네트워크가 끊겼습니다. 녹음은 계속되며, 다시 연결되면 실시간 기록을 재개합니다.",
     );
     void persistMeetingAudioRef.current(false);
     scheduleReconnect();
-  }, [scheduleReconnect]);
+  }, [commitInterim, scheduleReconnect]);
 
   const openTranscribeSocket = useCallback(
     (url: string) => {
@@ -1365,6 +1480,7 @@ export function useMeetingLog(userId: string | null) {
         setStatus("듣고 있습니다. 실시간 기록 중…");
       };
       socket.onmessage = (event) => {
+        if (socketRef.current !== socket) return;
         try {
           const messages = decodeEventStream(event.data as ArrayBuffer);
           for (const message of messages) {
@@ -1472,6 +1588,7 @@ export function useMeetingLog(userId: string | null) {
     setPaused(false);
     pausedRef.current = false;
     setResumeChoiceOpen(false);
+    setRecoverOpen(false);
     setView("live");
     setCanSaveVault(false);
     seenFinalIdsRef.current.clear();
@@ -1589,6 +1706,7 @@ export function useMeetingLog(userId: string | null) {
     setHasRecordedAudio(false);
     setHasDownloadableAudio(false);
     setCanSaveVault(false);
+    interimGroupsRef.current = [];
     setInterim(null);
     setTitle(DEFAULT_MEETING_TITLE);
     const now = new Date();
@@ -1742,11 +1860,12 @@ export function useMeetingLog(userId: string | null) {
     };
     const onOffline = () => {
       if (wantListenRef.current) {
+        void persistMeetingAudioRef.current(false);
+        closeSocket();
+        commitInterim();
         setStatus(
           "네트워크가 끊겼습니다. 녹음은 계속되며, 다시 연결되면 실시간 기록을 재개합니다.",
         );
-        void persistMeetingAudioRef.current(false);
-        closeSocket();
         scheduleReconnect();
         return;
       }
@@ -1769,7 +1888,7 @@ export function useMeetingLog(userId: string | null) {
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
     };
-  }, [closeSocket, requestWakeLock, scheduleReconnect]);
+  }, [closeSocket, commitInterim, requestWakeLock, scheduleReconnect]);
 
   useEffect(() => {
     const onVisibility = () => {
@@ -1846,6 +1965,13 @@ export function useMeetingLog(userId: string | null) {
     syncServerJobs,
     loadRecoverableJobs,
     importRecoverableJob,
+    recoverDetails,
+    selectedRecoverJobs,
+    setSelectedRecoverJobs,
+    toggleRecoverSelection,
+    fetchRecoverJobDetail,
+    sentRecoverJobs,
+    markRecoverJobsSent,
     cycleSpeaker,
     selectSpeakerMode,
     clearLog,

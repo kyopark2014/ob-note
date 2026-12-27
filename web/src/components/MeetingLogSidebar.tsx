@@ -10,6 +10,7 @@ type Props = {
   meeting: MeetingLogController;
   onClose: () => void;
   onSaveVault: () => void;
+  onSaveRecoverJobs: () => void;
   onClearConfirm: () => Promise<boolean>;
 };
 
@@ -17,6 +18,7 @@ export function MeetingLogSidebar({
   meeting,
   onClose,
   onSaveVault,
+  onSaveRecoverJobs,
   onClearConfirm,
 }: Props) {
   const {
@@ -48,6 +50,11 @@ export function MeetingLogSidebar({
     resumePendingJob,
     loadRecoverableJobs,
     importRecoverableJob,
+    recoverDetails,
+    selectedRecoverJobs,
+    setSelectedRecoverJobs,
+    toggleRecoverSelection,
+    sentRecoverJobs,
     batchReady,
     runBatchTranscribe,
     resumeChoiceOpen,
@@ -85,6 +92,16 @@ export function MeetingLogSidebar({
   }, [entries, batchEntries, interim, view]);
 
   const canSendNote = batchEntries.some((entry) => String(entry.text || "").trim());
+  const showRecover = recoverOpen && !listening;
+  const recoverLocked = savingVault || batchBusy || recoverBusy;
+  const isSelectable = (job: (typeof recoverJobs)[number]) => {
+    if (job.status !== "COMPLETED") return false;
+    const detail = recoverDetails[job.jobName];
+    return !detail || detail.entries.length > 0;
+  };
+  const selectableJobs = recoverJobs.filter(isSelectable).map((job) => job.jobName);
+  const selectedCount = selectableJobs.filter((name) => selectedRecoverJobs.includes(name)).length;
+  const allSelected = selectableJobs.length > 0 && selectedCount === selectableJobs.length;
 
   const commitTitle = () => {
     const next = draftTitle.trim() || DEFAULT_MEETING_TITLE;
@@ -192,8 +209,8 @@ export function MeetingLogSidebar({
           <p className="meeting-hint">
             마이크를 누르면 실시간으로 기록합니다. 이전 녹음이 있으면 이어서
             녹음하거나 새로 녹음할 수 있습니다. 멈추면 일시 정지되고, 변환하기를
-            누르면 서버에서 회의 내용을 정리합니다. 다시 접속하면 서버의 변환
-            결과를 가져옵니다.
+            누르면 서버에서 회의 내용을 정리합니다. 접속이 끊어져도 변환 결과를
+            가져올 수 있습니다.
           </p>
 
           <div className="meeting-mic-wrap">
@@ -251,16 +268,30 @@ export function MeetingLogSidebar({
             </div>
           ) : null}
 
-          {(batchReady || batchBusy || convertRequested) && !listening ? (
-            <button
-              type="button"
-              className="meeting-batch-btn meeting-convert-btn"
-              disabled={!batchReady || listening || batchBusy}
-              onClick={() => void runBatchTranscribe()}
-              title="서버에서 회의 내용을 변환합니다"
-            >
-              {batchBusy || (convertRequested && !batchReady) ? "변환 중…" : "변환하기"}
-            </button>
+          {(batchReady || batchBusy || convertRequested || paused) && !listening ? (
+            <div className="meeting-action-row">
+              {batchReady || batchBusy || convertRequested ? (
+                <button
+                  type="button"
+                  className="meeting-batch-btn meeting-convert-btn"
+                  disabled={!batchReady || listening || batchBusy}
+                  onClick={() => void runBatchTranscribe()}
+                  title="서버에서 회의 내용을 변환합니다"
+                >
+                  {batchBusy || (convertRequested && !batchReady) ? "변환 중…" : "변환하기"}
+                </button>
+              ) : null}
+              {!batchBusy && !convertRequested ? (
+                <button
+                  type="button"
+                  className="meeting-batch-btn meeting-continue-btn"
+                  onClick={continueRecording}
+                  title="기존 녹음에 이어서 녹음합니다"
+                >
+                  이어서 녹음하기
+                </button>
+              ) : null}
+            </div>
           ) : null}
 
           <div className="meeting-recover-row">
@@ -292,54 +323,10 @@ export function MeetingLogSidebar({
                 ? "목록 불러오는 중…"
                 : recoverOpen
                   ? "변환 목록 닫기"
-                  : "변환 결과 불러오기"}
+                  : "변환 결과 다시 가져오기"}
             </button>
           </div>
 
-          {recoverOpen ? (
-            <div className="meeting-recover-list" role="list" aria-label="이전 변환 목록">
-              {recoverJobs.length === 0 ? (
-                <p className="meeting-recover-empty">표시할 이전 변환이 없습니다.</p>
-              ) : (
-                recoverJobs.map((job) => {
-                  const created = job.createdAt
-                    ? new Date(job.createdAt).toLocaleString("ko-KR")
-                    : "시간 미상";
-                  const label =
-                    job.status === "COMPLETED"
-                      ? "완료"
-                      : job.status === "FAILED"
-                        ? "실패"
-                        : job.status === "IN_PROGRESS" || job.status === "QUEUED"
-                          ? "진행 중"
-                          : job.status;
-                  return (
-                    <div key={job.jobName} className="meeting-recover-item" role="listitem">
-                      <div className="meeting-recover-meta">
-                        <span className="meeting-recover-when">{created}</span>
-                        <span className={`meeting-recover-status status-${String(job.status || "").toLowerCase()}`}>
-                          {label}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        className="link-btn"
-                        disabled={
-                          listening ||
-                          batchBusy ||
-                          recoverBusy ||
-                          job.status === "FAILED"
-                        }
-                        onClick={() => void importRecoverableJob(job.jobName)}
-                      >
-                        {job.status === "FAILED" ? "불러올 수 없음" : "가져오기"}
-                      </button>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          ) : null}
 
           <div className="meeting-speaker-row" role="group" aria-label="화자 선택">
             <span className="meeting-speaker-label">화자</span>
@@ -380,7 +367,10 @@ export function MeetingLogSidebar({
                   type="button"
                   className={`meeting-view-btn${view === id ? " active" : ""}`}
                   aria-pressed={view === id}
-                  onClick={() => setView(id)}
+                  onClick={() => {
+                    setRecoverOpen(false);
+                    setView(id);
+                  }}
                 >
                   {label}
                 </button>
@@ -389,7 +379,112 @@ export function MeetingLogSidebar({
           </div>
         </div>
 
-        <div ref={logRef} className="meeting-log" aria-live="polite">
+        {showRecover ? (
+          <div className="meeting-recover-panel">
+            <div className="meeting-recover-head">
+              <label className="meeting-recover-all">
+                <input
+                  type="checkbox"
+                  checked={allSelected}
+                  disabled={!selectableJobs.length || recoverLocked}
+                  onChange={() => setSelectedRecoverJobs(allSelected ? [] : selectableJobs)}
+                />
+                전체 선택
+              </label>
+              <span>
+                {selectedCount}/{recoverJobs.length}건
+              </span>
+            </div>
+            <div className="meeting-recover-list" role="list" aria-label="변환 결과 목록">
+              {recoverJobs.length === 0 ? (
+                <p className="meeting-recover-empty">표시할 변환 결과가 없습니다.</p>
+              ) : (
+                recoverJobs.map((job) => {
+                  const created = job.createdAt
+                    ? new Date(job.createdAt).toLocaleString("ko-KR")
+                    : "시간 미상";
+                  const label =
+                    job.status === "COMPLETED"
+                      ? "완료"
+                      : job.status === "FAILED"
+                        ? "실패"
+                        : job.status === "IN_PROGRESS" || job.status === "QUEUED"
+                          ? "진행 중"
+                          : job.status;
+                  const detail = recoverDetails[job.jobName];
+                  const selectable = isSelectable(job);
+                  const checked = selectable && selectedRecoverJobs.includes(job.jobName);
+                  const preview =
+                    job.status !== "COMPLETED"
+                      ? job.failureReason || ""
+                      : !detail
+                        ? "내용을 불러오는 중…"
+                        : detail.error
+                          ? detail.error
+                          : detail.entries.length
+                            ? detail.entries
+                                .slice(0, 3)
+                                .map((entry) => entry.text)
+                                .join(" ")
+                            : "텍스트가 없습니다.";
+                  return (
+                    <div
+                      key={job.jobName}
+                      className={`meeting-recover-item${checked ? " selected" : ""}`}
+                      role="listitem"
+                    >
+                      <label className="meeting-recover-select">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={!selectable || recoverLocked}
+                          aria-label={`${created} 변환 결과 선택`}
+                          onChange={() => toggleRecoverSelection(job.jobName)}
+                        />
+                        <span className="meeting-recover-meta">
+                          <span className="meeting-recover-when">{created}</span>
+                          {preview ? (
+                            <span className="meeting-recover-preview">{preview}</span>
+                          ) : null}
+                          <span className={`meeting-recover-status status-${String(job.status || "").toLowerCase()}`}>
+                            {label}
+                            {detail?.entries.length ? ` · ${detail.entries.length}개 구간` : ""}
+                            {sentRecoverJobs.includes(job.jobName) ? " · 노트로 보냄" : ""}
+                          </span>
+                        </span>
+                      </label>
+                      {job.status !== "FAILED" ? (
+                        <button
+                          type="button"
+                          className="link-btn meeting-recover-import"
+                          disabled={recoverLocked}
+                          title="배치 탭으로 불러옵니다"
+                          onClick={() => void importRecoverableJob(job.jobName)}
+                        >
+                          불러오기
+                        </button>
+                      ) : null}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+            <button
+              type="button"
+              className="meeting-batch-btn meeting-convert-btn"
+              disabled={!selectedCount || recoverLocked}
+              onClick={onSaveRecoverJobs}
+            >
+              {savingVault
+                ? "저장 중…"
+                : selectedCount
+                  ? `선택한 ${selectedCount}건 노트로 보내기`
+                  : "노트로 보낼 결과를 선택하세요"}
+            </button>
+          </div>
+        ) : null}
+
+        <div ref={logRef} className="meeting-log" aria-live="polite" hidden={showRecover}>
           {view === "batch" ? (
             batchEntries.length === 0 ? (
               <p className="meeting-empty">

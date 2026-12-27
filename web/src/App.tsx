@@ -2384,6 +2384,57 @@ export default function App() {
     }
   }, [meeting, openFile, refreshTree, showAlert]);
 
+  const saveRecoverJobsToVault = useCallback(async () => {
+    const jobs = meeting.recoverJobs.filter(
+      (job) => job.status === "COMPLETED" && meeting.selectedRecoverJobs.includes(job.jobName),
+    );
+    if (!jobs.length || meeting.savingVault) return;
+    meeting.setSavingVault(true);
+    const saved: string[] = [];
+    const usedPaths = new Set<string>();
+    const failures: string[] = [];
+    try {
+      for (const [index, job] of jobs.entries()) {
+        meeting.setStatus(`노트로 보내는 중… (${index + 1}/${jobs.length})`);
+        const detail = await meeting.fetchRecoverJobDetail(job);
+        if (!detail.entries.length) {
+          failures.push(detail.error || "보낼 텍스트가 없습니다.");
+          continue;
+        }
+        const title = extractTitleFromEntries(detail.entries);
+        const baseName = meetingFileBaseName(title, detail.recordedAt);
+        let path = uniqueNamedPath(MEETING_FOLDER, baseName, treeRef.current);
+        for (let n = 2; usedPaths.has(path); n += 1) {
+          path = uniqueNamedPath(MEETING_FOLDER, `${baseName} ${n}`, treeRef.current);
+        }
+        try {
+          await api.writeFile(path, buildMeetingMarkdown(title, detail.entries, detail.recordedAt));
+          usedPaths.add(path);
+          saved.push(job.jobName);
+        } catch (err) {
+          failures.push(err instanceof Error ? err.message : String(err));
+        }
+      }
+      if (saved.length) {
+        meeting.markRecoverJobsSent(saved);
+        await refreshTreeAfterMutation();
+      }
+      if (failures.length) {
+        const msg = `${saved.length}건 저장, ${failures.length}건 실패: ${failures[0]}`;
+        meeting.setStatus(msg);
+        void showAlert(msg, "노트 저장 실패");
+      } else {
+        meeting.setStatus(`변환 결과 ${saved.length}건을 ${MEETING_FOLDER} 폴더에 노트로 저장했습니다.`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      meeting.setStatus(`노트 저장 실패: ${msg}`);
+      void showAlert(msg, "노트 저장 실패");
+    } finally {
+      meeting.setSavingVault(false);
+    }
+  }, [meeting, refreshTreeAfterMutation, showAlert]);
+
   const startCreateFolder = useCallback(
     (parentPath?: string) => {
       setPanel("files");
@@ -4332,6 +4383,7 @@ export default function App() {
             meeting={meeting}
             onClose={() => setPanel("files")}
             onSaveVault={() => void saveMeetingToVault()}
+            onSaveRecoverJobs={() => void saveRecoverJobsToVault()}
             onClearConfirm={async () =>
               askConfirm({
                 title: "기록 지우기",
