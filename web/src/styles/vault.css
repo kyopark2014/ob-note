@@ -2760,6 +2760,11 @@ a.modal-btn {
   animation: meeting-mic-pulse 1.4s ease-in-out infinite;
 }
 
+.meeting-mic-btn.paused {
+  background: #b45309;
+  box-shadow: 0 12px 28px rgba(180, 83, 9, 0.3);
+}
+
 .meeting-mic-icon {
   width: 36px;
   height: 36px;
@@ -2984,6 +2989,60 @@ a.modal-btn {
 .meeting-batch-btn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
+}
+
+.meeting-convert-btn {
+  background: #0f6e56;
+  border-color: #0f6e56;
+  color: #fff;
+}
+
+.meeting-resume-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-elevated);
+}
+
+.meeting-resume-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.meeting-resume-detail {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.meeting-resume-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.meeting-resume-continue {
+  background: #0f6e56;
+  border-color: #0f6e56;
+  color: #fff;
+}
+
+.meeting-resume-new {
+  background: var(--text);
+  border-color: var(--text);
+  color: var(--bg);
+}
+
+.meeting-resume-cancel {
+  background: var(--bg);
+  border-color: var(--border);
+  color: var(--text);
 }
 
 .meeting-vault-btn {
@@ -4106,7 +4165,7 @@ html[data-theme="light"] .agent-loaded-file-remove:hover:not(:disabled) {
   line-height: 1.45;
 }
 
-/* Note reading fullscreen: hide app chrome until a click on the empty background reveals the toolbar. */
+/* Note reading fullscreen: keep the note toolbar visible. */
 .app.note-fullscreen,
 .app.note-fullscreen.agent-open,
 .app.note-fullscreen.sidebar-collapsed,
@@ -4130,11 +4189,7 @@ html[data-theme="light"] .agent-loaded-file-remove:hover:not(:disabled) {
   grid-column: 1 !important;
 }
 
-.app.note-fullscreen:not(.fullscreen-chrome) .toolbar {
-  display: none;
-}
-
-.app.note-fullscreen.fullscreen-chrome .toolbar {
+.app.note-fullscreen .toolbar {
   background: var(--bg);
 }
 

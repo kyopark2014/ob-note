@@ -22,6 +22,7 @@ export function MeetingLogSidebar({
   const {
     status,
     listening,
+    paused,
     batchBusy,
     autoSpeaker,
     pinnedSpeaker,
@@ -47,6 +48,13 @@ export function MeetingLogSidebar({
     resumePendingJob,
     loadRecoverableJobs,
     importRecoverableJob,
+    batchReady,
+    runBatchTranscribe,
+    resumeChoiceOpen,
+    continueRecording,
+    startNewRecording,
+    dismissResumeChoice,
+    convertRequested,
   } = meeting;
 
   const [editingTitle, setEditingTitle] = useState(false);
@@ -182,17 +190,20 @@ export function MeetingLogSidebar({
           </div>
 
           <p className="meeting-hint">
-            마이크를 누르면 실시간으로 기록합니다. 녹음이 끝나면 전체 음성을 AWS
-            Transcribe로 다시 보내 회의 내용을 정리합니다. 녹음 중 네트워크가
-            끊겨도 음성은 계속 저장되고, 다시 연결되면 마지막 입력까지 변환합니다.
+            마이크를 누르면 실시간으로 기록합니다. 이전 녹음이 있으면 이어서
+            녹음하거나 새로 녹음할 수 있습니다. 멈추면 일시 정지되고, 변환하기를
+            누르면 서버에서 회의 내용을 정리합니다. 다시 접속하면 서버의 변환
+            결과를 가져옵니다.
           </p>
 
           <div className="meeting-mic-wrap">
             <button
               type="button"
-              className={`meeting-mic-btn${listening ? " recording" : ""}`}
-              aria-label={listening ? "회의 기록 중지" : "회의 기록 시작"}
-              title={listening ? "회의 기록 중지" : "회의 기록 시작"}
+              className={`meeting-mic-btn${listening ? " recording" : ""}${
+                paused && !listening ? " paused" : ""
+              }`}
+              aria-label={listening ? "녹음 일시 정지" : "회의 기록 시작"}
+              title={listening ? "녹음 일시 정지" : "회의 기록 시작"}
               onClick={toggleListening}
               disabled={batchBusy}
             >
@@ -206,6 +217,51 @@ export function MeetingLogSidebar({
           </div>
 
           <p className="meeting-status">{status}</p>
+
+          {resumeChoiceOpen ? (
+            <div className="meeting-resume-choice" role="dialog" aria-label="녹음 방식 선택">
+              <p className="meeting-resume-title">이전 녹음이 있습니다</p>
+              <p className="meeting-resume-detail">
+                이어서 녹음하면 기존 녹음과 대화에 이어서 진행합니다. 새로
+                녹음하면 기존 내용을 지우고 처음부터 시작합니다.
+              </p>
+              <div className="meeting-resume-actions">
+                <button
+                  type="button"
+                  className="meeting-batch-btn meeting-resume-continue"
+                  onClick={continueRecording}
+                >
+                  이어서 녹음
+                </button>
+                <button
+                  type="button"
+                  className="meeting-batch-btn meeting-resume-new"
+                  onClick={startNewRecording}
+                >
+                  새로 녹음하기
+                </button>
+                <button
+                  type="button"
+                  className="meeting-batch-btn meeting-resume-cancel"
+                  onClick={dismissResumeChoice}
+                >
+                  취소
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {(batchReady || batchBusy || convertRequested) && !listening ? (
+            <button
+              type="button"
+              className="meeting-batch-btn meeting-convert-btn"
+              disabled={!batchReady || listening || batchBusy}
+              onClick={() => void runBatchTranscribe()}
+              title="서버에서 회의 내용을 변환합니다"
+            >
+              {batchBusy || (convertRequested && !batchReady) ? "변환 중…" : "변환하기"}
+            </button>
+          ) : null}
 
           <div className="meeting-recover-row">
             {pendingJob?.jobName ? (
@@ -337,7 +393,7 @@ export function MeetingLogSidebar({
           {view === "batch" ? (
             batchEntries.length === 0 ? (
               <p className="meeting-empty">
-                아직 배치 변환 결과가 없습니다. 녹음을 멈추면 자동으로 정리됩니다.
+                아직 배치 변환 결과가 없습니다. 녹음을 멈춘 뒤 변환하기를 누르면 정리됩니다.
               </p>
             ) : (
               batchEntries.map((entry, index) => (

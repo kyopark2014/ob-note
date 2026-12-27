@@ -823,7 +823,6 @@ export default function App() {
   const [draft, setDraft] = useState("");
   const [viewMode, setViewMode] = useState<ViewMode>("preview");
   const [noteFullscreen, setNoteFullscreen] = useState(false);
-  const [fullscreenChrome, setFullscreenChrome] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [searchQ, setSearchQ] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -1867,7 +1866,6 @@ export default function App() {
 
   const exitNoteFullscreen = useCallback(() => {
     setNoteFullscreen(false);
-    setFullscreenChrome(false);
   }, []);
 
   useEffect(() => {
@@ -3555,7 +3553,7 @@ export default function App() {
 
   return (
     <div
-      className={`app${panel === "hidden" ? " sidebar-collapsed" : " panel-open"}${isNarrow ? " is-narrow" : ""}${layoutMode === "desktop" ? " layout-desktop" : ""}${layoutMode === "mobile" ? " layout-mobile" : ""}${agentOpen ? " agent-open" : ""}${sidebarResizing || agentResizing ? " is-resizing" : ""}${noteFullscreen ? " note-fullscreen" : ""}${noteFullscreen && fullscreenChrome ? " fullscreen-chrome" : ""}`}
+      className={`app${panel === "hidden" ? " sidebar-collapsed" : " panel-open"}${isNarrow ? " is-narrow" : ""}${layoutMode === "desktop" ? " layout-desktop" : ""}${layoutMode === "mobile" ? " layout-mobile" : ""}${agentOpen ? " agent-open" : ""}${sidebarResizing || agentResizing ? " is-resizing" : ""}${noteFullscreen ? " note-fullscreen" : ""}`}
       style={{
         ["--sidebar-w" as string]: `${sidebarWidth}px`,
         ["--agent-w" as string]: `${agentWidth}px`,
@@ -4495,7 +4493,6 @@ export default function App() {
                           exitNoteFullscreen();
                           return;
                         }
-                        setFullscreenChrome(false);
                         setNoteFullscreen(true);
                       }}
                       style={{ color: noteFullscreen ? "var(--accent)" : undefined }}
@@ -4543,28 +4540,6 @@ export default function App() {
                 </div>
                 <div
                   className="content"
-                  onClick={(e) => {
-                    if (!noteFullscreen) return;
-                    const raw = e.target;
-                    const target =
-                      raw instanceof HTMLElement
-                        ? raw
-                        : raw instanceof Node
-                          ? raw.parentElement
-                          : null;
-                    if (!target) return;
-                    if (target.closest("a, button, input, textarea, video, select, summary, .toolbar")) {
-                      return;
-                    }
-                    const onBackground =
-                      target.classList.contains("content") ||
-                      target.classList.contains("editor-pane") ||
-                      target.classList.contains("preview-pane") ||
-                      target.classList.contains("preview-editor") ||
-                      target.classList.contains("ProseMirror");
-                    if (!onBackground) return;
-                    setFullscreenChrome((visible) => !visible);
-                  }}
                   onDragOver={(e) => {
                     if (!hasExternalFileDrag(e)) return;
                     e.preventDefault();

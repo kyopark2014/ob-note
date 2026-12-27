@@ -37,3 +37,13 @@ export type InterimState = {
   speaker: string;
   text: string;
 } | null;
+
+export type MeetingSessionState = {
+  recordedAt: number;
+  title: string;
+  paused: boolean;
+  convertRequested: boolean;
+  convertRequestedAt?: number;
+  sessionOffset: number;
+  pendingBatchOffset: number;
+};

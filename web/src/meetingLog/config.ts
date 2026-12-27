@@ -59,3 +59,7 @@ export function meetingAppliedJobsStorageKey(userId: string): string {
 export function meetingClearedAtStorageKey(userId: string): string {
   return `ob-note:meeting-log-cleared-at-v1:${userId}`;
 }
+
+export function meetingSessionStorageKey(userId: string): string {
+  return `ob-note:meeting-log-session-v1:${userId}`;
+}
