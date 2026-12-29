@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from application import (
     cognito_federation,
+    mcp_service_auth,
     session_cookie,
     utils,
     vault_agent_auth,
@@ -235,6 +236,9 @@ def _resolve_user_id(request: Request) -> str | None:
         return user_id
     authorization = request.headers.get("authorization")
     user_id = cognito_federation.verify_authorization(authorization)
+    if user_id:
+        return user_id
+    user_id = mcp_service_auth.verify_request(request, authorization)
     if user_id:
         return user_id
     if not _shared_hmac_user_auth_enabled():

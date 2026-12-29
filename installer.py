@@ -541,6 +541,8 @@ def register_task_definition(
         # Federation via agentic-work's user pool (Hosted UI + token audiences).
         "cognito_domain",
         "cognito_allowed_client_ids",
+        # Public key of the IAM-auth ob-note MCP runtime (application/mcp_service_auth.py).
+        "mcp_service_auth",
     ):
         if cfg.get(key):
             app_config[key] = cfg[key]
