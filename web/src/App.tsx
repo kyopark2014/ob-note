@@ -347,7 +347,6 @@ function readLastNotePath(): string | null {
 
 function writeLastNotePath(path: string): void {
   patchPrefs({ lastNotePath: path });
-  ensureAncestorsOpen(path);
 }
 
 function clearLastNotePath(path?: string): void {
@@ -817,6 +816,8 @@ export default function App() {
   const [treeRefreshing, setTreeRefreshing] = useState(false);
   const [tabs, setTabs] = useState<OpenTab[]>([]);
   const [activePath, setActivePath] = useState<string | null>(null);
+  /** When false, opening a note must not expand/scroll the vault tree (Recent list). */
+  const [revealActiveInTree, setRevealActiveInTree] = useState(true);
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
   const [treeFocus, setTreeFocus] = useState<"file" | "folder">("file");
   const [file, setFile] = useState<FilePayload | null>(null);
@@ -1501,9 +1502,10 @@ export default function App() {
   );
 
   const openFile = useCallback(
-    async (path: string): Promise<boolean> => {
+    async (path: string, opts?: { revealInTree?: boolean }): Promise<boolean> => {
       const seq = ++openSeqRef.current;
       const stale = () => seq !== openSeqRef.current;
+      const revealInTree = opts?.revealInTree !== false;
       const isMd = /\.md$/i.test(path);
       const isImage = isImageFileName(path);
       const isVideo = isVideoFileName(path);
@@ -1548,6 +1550,7 @@ export default function App() {
         setDirty(false);
         setActivePath(path);
         activePathRef.current = path;
+        setRevealActiveInTree(revealInTree);
         setTreeFocus("file");
         setTabs((prev) => {
           if (prev.some((t) => t.path === path)) return prev;
@@ -1574,6 +1577,7 @@ export default function App() {
         cached?.title || path.split("/").pop()?.replace(/\.md$/i, "") || path;
       setActivePath(path);
       activePathRef.current = path;
+      setRevealActiveInTree(revealInTree);
       setTreeFocus("file");
       writeLastNotePath(path);
       syncDeepLinkNotePath(path);
@@ -1914,7 +1918,7 @@ export default function App() {
 
   // Deep link / open-file / rename: expand ancestors then scroll the sidebar to the note.
   useEffect(() => {
-    const path = renamingPath || activePath;
+    const path = renamingPath || (revealActiveInTree ? activePath : null);
     if (!path || noteFullscreen || panel === "hidden" || panel === "search" || panel === "meeting") {
       return;
     }
@@ -1958,7 +1962,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [activePath, renamingPath, noteFullscreen, panel, tree]);
+  }, [activePath, revealActiveInTree, renamingPath, noteFullscreen, panel, tree]);
 
   useEffect(() => {
     function keepHorizontalCaret(target: EventTarget | null): boolean {
@@ -4259,7 +4263,7 @@ export default function App() {
                       treeFocus={treeFocus}
                       pinnedPaths={pinnedPathSet}
                       busyPath={treeBusyPath}
-                      onOpen={(p) => void openFile(p)}
+                      onOpen={(p) => void openFile(p, { revealInTree: false })}
                       onSelectFolder={selectTreeFolder}
                       onMove={(from, toParent) => void movePath(from, toParent)}
                       onUploadFiles={(parent, files) => void uploadFilesToFolder(parent, files)}
@@ -4327,6 +4331,7 @@ export default function App() {
                 key={`vault-tree-${prefsEpoch}`}
                 nodes={visibleTree}
                 activePath={activePath}
+                autoRevealActive={revealActiveInTree}
                 selectedFolder={selectedFolder}
                 treeFocus={treeFocus}
                 pinnedPaths={pinnedPathSet}

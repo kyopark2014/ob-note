@@ -68,6 +68,8 @@ export function setVaultMoveDataTransfer(
 type Props = {
   nodes: TreeNode[];
   activePath: string | null;
+  /** When false, do not auto-expand folders that contain the active note. */
+  autoRevealActive?: boolean;
   selectedFolder?: string | null;
   /** Which row kind shows the selection highlight. */
   treeFocus?: "file" | "folder";
@@ -478,6 +480,7 @@ function TreeRow({
   node,
   siblings,
   activePath,
+  autoRevealActive = true,
   selectedFolder = null,
   treeFocus = "file",
   onOpen,
@@ -519,13 +522,14 @@ function TreeRow({
     suppressClick,
   );
   // Draft / rename / forceOpen must stay visible; active note only auto-reveals
-  // (so the user can still collapse a folder that contains the open note).
+  // when autoRevealActive is on (Recent opens skip vault-tree navigation).
   const forceKeepOpen =
     forceOpenPaths?.has(node.path) ||
     draftFolder?.parentPath === node.path ||
     (draftFolder?.parentPath.startsWith(node.path + "/") ?? false) ||
     (renamingPath?.startsWith(node.path + "/") ?? false);
-  const containsActive = activePath?.startsWith(node.path + "/") ?? false;
+  const containsActive =
+    autoRevealActive && (activePath?.startsWith(node.path + "/") ?? false);
 
   const [open, setOpen] = useState(
     () => isFolderOpen(node.path) || !!forceKeepOpen || containsActive,
@@ -758,6 +762,7 @@ function TreeRow({
               <FileTree
                 nodes={node.children}
                 activePath={activePath}
+                autoRevealActive={autoRevealActive}
                 selectedFolder={selectedFolder}
                 treeFocus={treeFocus}
                 onOpen={onOpen}
